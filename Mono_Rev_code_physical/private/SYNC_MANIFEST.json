@@ -1,0 +1,286 @@
+{
+  "generator": "tools/sync_mono_physical.m",
+  "file_count": 28,
+  "files": [
+    {
+      "source_relpath": "src/acoustics/directivity_gain_3d_db.m",
+      "target_relpath": "private/directivity_gain_3d_db.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "bbcd9b481df3fa0b21487b3883322db4fbaa0067cb3a08401798fec4c8f462b8",
+      "expected_target_sha256": "bbcd9b481df3fa0b21487b3883322db4fbaa0067cb3a08401798fec4c8f462b8",
+      "actual_target_sha256": "bbcd9b481df3fa0b21487b3883322db4fbaa0067cb3a08401798fec4c8f462b8",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/acoustics/directivity_rotation_matrix.m",
+      "target_relpath": "private/directivity_rotation_matrix.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "9b5fcf8dae97ef2ae1a5688c991bb981ad18484d87cc6278c8270e7c976856d3",
+      "expected_target_sha256": "9b5fcf8dae97ef2ae1a5688c991bb981ad18484d87cc6278c8270e7c976856d3",
+      "actual_target_sha256": "9b5fcf8dae97ef2ae1a5688c991bb981ad18484d87cc6278c8270e7c976856d3",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/acoustics/load_3d_directivity_pattern.m",
+      "target_relpath": "private/load_3d_directivity_pattern.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "76d62c9ec865af3f72167c01c3d7a838ad037cae67972210fa8af710f3bdf634",
+      "expected_target_sha256": "76d62c9ec865af3f72167c01c3d7a838ad037cae67972210fa8af710f3bdf634",
+      "actual_target_sha256": "76d62c9ec865af3f72167c01c3d7a838ad037cae67972210fa8af710f3bdf634",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/environment/munk_sound_speed_profile.m",
+      "target_relpath": "private/munk_sound_speed_profile.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "31585e0fc5c378839c94c8c7c1e667afb99692eb3c2ae4b4bd057bb612a73b29",
+      "expected_target_sha256": "31585e0fc5c378839c94c8c7c1e667afb99692eb3c2ae4b4bd057bb612a73b29",
+      "actual_target_sha256": "31585e0fc5c378839c94c8c7c1e667afb99692eb3c2ae4b4bd057bb612a73b29",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/environment/sound_speed_profile_for_depth.m",
+      "target_relpath": "private/sound_speed_profile_for_depth.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "88023664131bfa97a51bfaed31a17cdb7422115f2266829fee961c30a2b377b6",
+      "expected_target_sha256": "88023664131bfa97a51bfaed31a17cdb7422115f2266829fee961c30a2b377b6",
+      "actual_target_sha256": "88023664131bfa97a51bfaed31a17cdb7422115f2266829fee961c30a2b377b6",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/sonar_bellhop_box_depth.m",
+      "target_relpath": "private/sonar_bellhop_box_depth.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "8db0fcd95a59cc90e8f6cd7cb191e263cbd067cbaa5479890a7cbe509c437f6e",
+      "expected_target_sha256": "8db0fcd95a59cc90e8f6cd7cb191e263cbd067cbaa5479890a7cbe509c437f6e",
+      "actual_target_sha256": "8db0fcd95a59cc90e8f6cd7cb191e263cbd067cbaa5479890a7cbe509c437f6e",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/sonar_bellhop_settings.m",
+      "target_relpath": "private/sonar_bellhop_settings.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "f3f383645623a72adf8f0c55e35c347f12cd36e552732915ca7a966f842f0c94",
+      "expected_target_sha256": "f3f383645623a72adf8f0c55e35c347f12cd36e552732915ca7a966f842f0c94",
+      "actual_target_sha256": "f3f383645623a72adf8f0c55e35c347f12cd36e552732915ca7a966f842f0c94",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/sonar_thorp_absorption.m",
+      "target_relpath": "private/sonar_thorp_absorption.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "a7cb748a003730cdb4172f257ac1daf90f7669678e3d7da37c01292df0a6f2d4",
+      "expected_target_sha256": "a7cb748a003730cdb4172f257ac1daf90f7669678e3d7da37c01292df0a6f2d4",
+      "actual_target_sha256": "a7cb748a003730cdb4172f257ac1daf90f7669678e3d7da37c01292df0a6f2d4",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/sonar_water_path.m",
+      "target_relpath": "private/sonar_water_path.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "dd96cb004ae457d5bdab7d6ece380e4697a9a211544447f2cd431ff49bdfa173",
+      "expected_target_sha256": "dd96cb004ae457d5bdab7d6ece380e4697a9a211544447f2cd431ff49bdfa173",
+      "actual_target_sha256": "dd96cb004ae457d5bdab7d6ece380e4697a9a211544447f2cd431ff49bdfa173",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/Writeenv_bellhop.m",
+      "target_relpath": "private/Writeenv_bellhop.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "205ca8d86a3f47c23d2ab798837a1278844b20c1b97472bd5c67e2d6334e73a2",
+      "expected_target_sha256": "205ca8d86a3f47c23d2ab798837a1278844b20c1b97472bd5c67e2d6334e73a2",
+      "actual_target_sha256": "205ca8d86a3f47c23d2ab798837a1278844b20c1b97472bd5c67e2d6334e73a2",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/Write_bty.m",
+      "target_relpath": "private/Write_bty.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "658322d44102d7179993d60bc55c2d0babd9920c38c4cccc64419b219bda4270",
+      "expected_target_sha256": "658322d44102d7179993d60bc55c2d0babd9920c38c4cccc64419b219bda4270",
+      "actual_target_sha256": "658322d44102d7179993d60bc55c2d0babd9920c38c4cccc64419b219bda4270",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/propagation/sonar_run_bellhop.m",
+      "target_relpath": "private/sonar_run_bellhop.m",
+      "transform_kind": "standalone_bellhop_runner",
+      "source_sha256": "5d45a415b055254f21ab0d039fec31fb43c6cca9048acba4f2fe2e7d92212dd4",
+      "expected_target_sha256": "ead50baa729d574b8e82f2ed840e552778aa0a8e321bb15a05d8fa24d1088c42",
+      "actual_target_sha256": "ead50baa729d574b8e82f2ed840e552778aa0a8e321bb15a05d8fa24d1088c42",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/acoustics/sum_levels_db.m",
+      "target_relpath": "private/sum_levels_db.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "0c384510373b09e197a88457f17b87393e44a33c4f73fa9b2e010d96aa9044ea",
+      "expected_target_sha256": "0c384510373b09e197a88457f17b87393e44a33c4f73fa9b2e010d96aa9044ea",
+      "actual_target_sha256": "0c384510373b09e197a88457f17b87393e44a33c4f73fa9b2e010d96aa9044ea",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/fun_Scatter_intensity_Lambert2D_top.m",
+      "target_relpath": "private/fun_Scatter_intensity_Lambert2D_top.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "83a67e227916baf671ff648cac80f48778f726f8d304c98568f347057752dfa5",
+      "expected_target_sha256": "83a67e227916baf671ff648cac80f48778f726f8d304c98568f347057752dfa5",
+      "actual_target_sha256": "83a67e227916baf671ff648cac80f48778f726f8d304c98568f347057752dfa5",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/fun_Scatter_intensity_Lambert3D_bot.m",
+      "target_relpath": "private/fun_Scatter_intensity_Lambert3D_bot.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "3721979fbd5f2804caca4bf4bc25203dfd33e0236db60358b76a681ff50c10c0",
+      "expected_target_sha256": "3721979fbd5f2804caca4bf4bc25203dfd33e0236db60358b76a681ff50c10c0",
+      "actual_target_sha256": "3721979fbd5f2804caca4bf4bc25203dfd33e0236db60358b76a681ff50c10c0",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_boundary_corner_limit.m",
+      "target_relpath": "private/mono_boundary_corner_limit.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "0c8f8366b97f362eba85c83c7e3222aa689750a929a097059d1a71b57f2af611",
+      "expected_target_sha256": "b5fd4507b820208314c2aabb870a0ab609cdf6aa5e58c208cfb61309a8553196",
+      "actual_target_sha256": "b5fd4507b820208314c2aabb870a0ab609cdf6aa5e58c208cfb61309a8553196",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_boundary_pair_windows.m",
+      "target_relpath": "private/mono_boundary_pair_windows.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "52dba6c57c0d9b5d35ef3f42de45475d666cd5106c4c12c2f1835cb1bd8cb0dc",
+      "expected_target_sha256": "12ecb815d57ce2f6aed4dc7fbc8912171c2fe14f018abb5afa20066840adfc37",
+      "actual_target_sha256": "12ecb815d57ce2f6aed4dc7fbc8912171c2fe14f018abb5afa20066840adfc37",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_boundary_ray_paths.m",
+      "target_relpath": "private/mono_boundary_ray_paths.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "73b530c50671476c79b64d081c0c2c28009cb40520b292505d83677a9b17f969",
+      "expected_target_sha256": "c1a1c7ffbcb6344d7d13b1162bbc81b426146aacd1050bd9f7b38688dd7c5f1c",
+      "actual_target_sha256": "c1a1c7ffbcb6344d7d13b1162bbc81b426146aacd1050bd9f7b38688dd7c5f1c",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_flat_boundary_paths.m",
+      "target_relpath": "private/mono_flat_boundary_paths.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "666340ced4d7fd6a76302e286932ec73b2e626d21a6574bc19c55f0bc8733873",
+      "expected_target_sha256": "a51fe870fabd5d321b5eed5213291e0b046202384416cd81069e59de0314c75c",
+      "actual_target_sha256": "a51fe870fabd5d321b5eed5213291e0b046202384416cd81069e59de0314c75c",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_refine_boundary_corners.m",
+      "target_relpath": "private/mono_refine_boundary_corners.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "7473c36770db03ab20b79528221dc31605c99801d2e881fc26cb9ff3edddc0cd",
+      "expected_target_sha256": "20ede357e6d10f1622b6d67c3c62deda9a114bacefa72a29ec248c488bb5b3a0",
+      "actual_target_sha256": "20ede357e6d10f1622b6d67c3c62deda9a114bacefa72a29ec248c488bb5b3a0",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_reverberation_pulse_bins.m",
+      "target_relpath": "private/mono_reverberation_pulse_bins.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "268fc6d3e9cdbe14047bf5b4b9b6fb57dd6e1d0614905365d0f8a11f4f6790e5",
+      "expected_target_sha256": "80e9f761447e95945c824b2f95287e1ff62f5b9e1d3c2099d9910d45dfe1235a",
+      "actual_target_sha256": "80e9f761447e95945c824b2f95287e1ff62f5b9e1d3c2099d9910d45dfe1235a",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_select_boundary_sampling.m",
+      "target_relpath": "private/mono_select_boundary_sampling.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "3d81a9b53fc66f01f03a91159b86f8a8a196497559a91a2a7da7f8751720776d",
+      "expected_target_sha256": "ddf7551c7fbe8085f28c414881843ed4adbb849a5570a0b380c113bb645c3706",
+      "actual_target_sha256": "ddf7551c7fbe8085f28c414881843ed4adbb849a5570a0b380c113bb645c3706",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_surface_direct_paths.m",
+      "target_relpath": "private/mono_surface_direct_paths.m",
+      "transform_kind": "sonar_to_mono_kernel",
+      "source_sha256": "6bc4cd292715faa70f377f7c7b8a064a8593bc5aad125785dfff36021e82141f",
+      "expected_target_sha256": "f477f729dc5ab5744d50147e37cbb7d79186c260a1ef248fcf6960d7a94877b5",
+      "actual_target_sha256": "f477f729dc5ab5744d50147e37cbb7d79186c260a1ef248fcf6960d7a94877b5",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_bottom_reflection_power.m",
+      "target_relpath": "private/sonar_bottom_reflection_power.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "859b5a3709198d90a4a3688b05b1322e4aa110b241a7aa4a8dd7aa3966be8ffa",
+      "expected_target_sha256": "859b5a3709198d90a4a3688b05b1322e4aa110b241a7aa4a8dd7aa3966be8ffa",
+      "actual_target_sha256": "859b5a3709198d90a4a3688b05b1322e4aa110b241a7aa4a8dd7aa3966be8ffa",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_reverberation_event_gates.m",
+      "target_relpath": "private/sonar_reverberation_event_gates.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "a14e4d2b353e38ed0b8fd87be26daff97da9c1fb2fbaf1dd3a4def67af1b95d8",
+      "expected_target_sha256": "a14e4d2b353e38ed0b8fd87be26daff97da9c1fb2fbaf1dd3a4def67af1b95d8",
+      "actual_target_sha256": "a14e4d2b353e38ed0b8fd87be26daff97da9c1fb2fbaf1dd3a4def67af1b95d8",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_reverberation_gate_average.m",
+      "target_relpath": "private/sonar_reverberation_gate_average.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "a24c05f126c41b26fe056d033427ac16431b121beb49040a5d81562c36a32398",
+      "expected_target_sha256": "a24c05f126c41b26fe056d033427ac16431b121beb49040a5d81562c36a32398",
+      "actual_target_sha256": "a24c05f126c41b26fe056d033427ac16431b121beb49040a5d81562c36a32398",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_reverberation_range_grid.m",
+      "target_relpath": "private/sonar_reverberation_range_grid.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "b6ca4c28075558ac333d12c2f64596efd3daedd7492f12edab727b9fd5de06fe",
+      "expected_target_sha256": "b6ca4c28075558ac333d12c2f64596efd3daedd7492f12edab727b9fd5de06fe",
+      "actual_target_sha256": "b6ca4c28075558ac333d12c2f64596efd3daedd7492f12edab727b9fd5de06fe",
+      "in_sync": true,
+      "updated": false
+    },
+    {
+      "source_relpath": "src/reverberation/sonar_reverberation_spatial_scan.m",
+      "target_relpath": "private/sonar_reverberation_spatial_scan.m",
+      "transform_kind": "verbatim",
+      "source_sha256": "7241604abb189946314e022c5a3cb9995b0fa6c0d1faea9410e0085d77fdbe5b",
+      "expected_target_sha256": "7241604abb189946314e022c5a3cb9995b0fa6c0d1faea9410e0085d77fdbe5b",
+      "actual_target_sha256": "7241604abb189946314e022c5a3cb9995b0fa6c0d1faea9410e0085d77fdbe5b",
+      "in_sync": true,
+      "updated": true
+    }
+  ]
+}

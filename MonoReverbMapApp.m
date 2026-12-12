@@ -108,7 +108,7 @@ classdef MonoReverbMapApp < handle
             app.setStatus('环境预览已更新');
         end
 
-        function run(app)
+        function run(app, outputRoot)
             if app.Busy, return; end
             if app.Inputs.longitude.Value ~= app.Settings.longitude || app.Inputs.latitude.Value ~= app.Settings.latitude
                 app.setSource(app.Inputs.longitude.Value, app.Inputs.latitude.Value);
@@ -131,11 +131,17 @@ classdef MonoReverbMapApp < handle
                 app.Environment = env;
                 app.progress(0, settings.bearing_count);
                 root = fileparts(mfilename('fullpath'));
-                outputRoot = fullfile(root, 'output');
+                if nargin < 2, outputRoot = fullfile(root, 'output'); end
                 if ~isfolder(outputRoot), mkdir(outputRoot); end
+                [ok, outputInfo] = fileattrib(outputRoot);
+                assert(ok, '无法读取输出目录。');
+                outputRoot = outputInfo.Name;
                 originalPath = path;
                 restorePath = onCleanup(@() path(originalPath));
-                addpath(fullfile(root, 'Mono_Rev_code_revised'));
+                addpath(root, fullfile(root, 'Mono_Rev_code_physical'), '-begin');
+                originalDirectory = pwd;
+                restoreDirectory = onCleanup(@() cd(originalDirectory));
+                cd(fullfile(root, 'Mono_Rev_code_physical'));
                 result = fun_computation_RL_Main(cfg, tempname(outputRoot), ...
                     @(completed, count) app.progress(completed, count));
             catch err
@@ -145,7 +151,11 @@ classdef MonoReverbMapApp < handle
                 end
                 rethrow(err);
             end
-            clear restorePath;
+            clear restoreDirectory restorePath;
+            env.radial_extent_km = result.radial_extent_km;
+            env.radial_extent_reference = 'core_scattering_extent';
+            env.radial_status = result.domain_status_by_bearing;
+            app.Environment = env;
             app.Result = result;
             app.ResultSettings = settings;
             app.ResultEnvironment = env;
@@ -161,7 +171,8 @@ classdef MonoReverbMapApp < handle
             app.WindowIndices = [idx idx];
             app.Readout = [];
             app.redrawResults(true);
-            app.setStatus('计算完成，可在下方曲线上拖选接收时段');
+            quality = mono_reverb_map_quality(result);
+            app.setStatus(['计算完成  |  ' quality.label]);
         end
 
         function selectWindow(app, startTime, endTime)
@@ -233,7 +244,11 @@ classdef MonoReverbMapApp < handle
             app.Environment = s.environment;
             app.ResultEnvironment = s.environment;
             app.Bathy = s.bathy;
-            app.Result = s.result;
+            previousPath = path;
+            restorePath = onCleanup(@()path(previousPath));
+            addpath(fullfile(fileparts(mfilename('fullpath')),'Mono_Rev_code_physical'),'-begin');
+            app.Result = reverberation_map_areas(s.result);
+            clear restorePath
             app.Scales = s.scales;
             app.WindowIndices = s.window_indices;
             app.Readout = s.readout;
@@ -243,7 +258,8 @@ classdef MonoReverbMapApp < handle
             app.updateTheme();
             app.applyViewport(app.MapAxes, s.viewport);
             app.ProgressLabel.Text = sprintf('方位 %d / %d', numel(app.Result.azimuth_deg), numel(app.Result.azimuth_deg));
-            app.setStatus('已打开保存的混响结果');
+            quality = mono_reverb_map_quality(app.Result);
+            app.setStatus(['已打开保存的混响结果  |  ' quality.label]);
         end
 
         function exportCurves(app, filename)
@@ -252,6 +268,17 @@ classdef MonoReverbMapApp < handle
             curves = table(r.time_s(:), r.surface_relative_db(:), r.bottom_relative_db(:), ...
                 r.total_relative_db(:), 'VariableNames', {'time_s','surface_relative_db', ...
                 'bottom_relative_db','total_relative_db'});
+            if isfield(r,'time_domain_complete')
+                curves.time_domain_complete = r.time_domain_complete(:);
+            end
+            if isfield(r,'boundary_sampling_passed')
+                curves.boundary_sampling_passed = repmat(r.boundary_sampling_passed,height(curves),1);
+            end
+            quality = mono_reverb_map_quality(r);
+            names = fieldnames(quality.csv);
+            for k = 1:numel(names)
+                curves.(names{k}) = repmat(quality.csv.(names{k}),height(curves),1);
+            end
             writetable(curves, filename);
         end
 
@@ -395,31 +422,32 @@ classdef MonoReverbMapApp < handle
         end
 
         function buildPrecision(app, parent)
-            g = app.sidebarGrid(parent, [24 repmat(28,1,8) 50]);
+            g = app.sidebarGrid(parent, [24 repmat(28,1,9) 55]);
             app.heading(g, 1, '径向与接收时段');
             names = {'maximum_range_km','bearing_count','range_step_km','BeamRayCount', ...
                 'PulseDurationS','duration_s','ReverberationTimeStepS','display_window_s'};
-            titles = {'最大散射距离 / km','整圆方位数','径向步长 / km','声线数', ...
+            titles = {'参考散射半径 / km','整圆方位数','径向步长上限 / km','初始声线数', ...
                 '脉宽 / s','曲线总时长 / s','曲线时间步长 / s','地图单个时段 / s'};
             for k = 1:numel(names)
                 app.number(g, k+1, titles{k}, names{k}, [eps Inf], @() app.editInputs());
             end
-            note = uilabel(g, 'Text','曲线时长和地图时段须为曲线时间步长的整数倍。地图末段允许较短。', ...
+            app.dropdown(g, 10, '界面抽样未通过', 'BoundaryUnresolvedAction', ...
+                {'停止计算','输出诊断结果'}, {'error','warn'}, @() app.editInputs());
+            note = uilabel(g, 'Text','默认按接收总时长扩展散射半径。曲线时长和地图时段须为时间步长的整数倍，时间步长不得大于脉宽。', ...
                 'WordWrap','on','UserData',struct('ThemeRole','muted'));
-            note.Layout.Row = 10; note.Layout.Column = [1 2];
+            note.Layout.Row = 11; note.Layout.Column = [1 2];
         end
 
         function buildPaths(app, parent)
-            g = app.sidebarGrid(parent, [24 29 29 24 29 29 65]);
+            g = app.sidebarGrid(parent, [24 29 29 24 29 65]);
             app.heading(g, 1, '离线环境数据库');
             app.pathField(g, 2, 'GEBCO 文件', 'gebco_file', 'netcdf');
             app.pathField(g, 3, 'WOA / 底质根目录', 'database_root', 'folder');
             app.heading(g, 4, '传播程序');
             app.pathField(g, 5, 'Bellhop 程序', 'bellhop_executable', 'executable');
-            app.pathField(g, 6, 'ReadWrite 目录', 'readwrite_directory', 'folder');
-            note = uilabel(g, 'Text','ReadWrite 目录内需要包含 read_arrivals_asc.m。数据库根目录内应包含 WOA 和 Sediment。', ...
+            note = uilabel(g, 'Text','斜底或变声速场景使用 Bellhop。数据库根目录内应包含 WOA 和 Sediment。', ...
                 'WordWrap','on','UserData',struct('ThemeRole','muted'));
-            note.Layout.Row = 7; note.Layout.Column = [1 2];
+            note.Layout.Row = 6; note.Layout.Column = [1 2];
         end
 
         function buildPlots(app, parent)
@@ -461,13 +489,17 @@ classdef MonoReverbMapApp < handle
             app.syncBounds();
             keys = {'longitude','latitude','mode','tx_depth_m','rx_depth_m','woa_period', ...
                 'ssp_file','maximum_range_km','bearing_count','range_step_km','duration_s', ...
-                'display_window_s','gebco_file','database_root','bellhop_executable','readwrite_directory'};
+                'display_window_s','gebco_file','database_root','bellhop_executable'};
             for k = 1:numel(keys)
                 app.Inputs.(keys{k}).Value = s.(keys{k});
             end
             keys = app.optionInputs();
             for k = 1:numel(keys)
                 app.Inputs.(keys{k}).Value = s.options.(keys{k});
+            end
+            app.Inputs.BoundaryUnresolvedAction.Value = 'error';
+            if isfield(s.options,'BoundaryUnresolvedAction')
+                app.Inputs.BoundaryUnresolvedAction.Value = s.options.BoundaryUnresolvedAction;
             end
             bottom = s.bottom_override;
             app.Inputs.useBottom.Value = ~isempty(bottom);
@@ -494,7 +526,7 @@ classdef MonoReverbMapApp < handle
             s = app.Settings;
             keys = {'tx_depth_m','rx_depth_m','woa_period','ssp_file','maximum_range_km', ...
                 'bearing_count','range_step_km','duration_s','display_window_s','gebco_file', ...
-                'database_root','bellhop_executable','readwrite_directory'};
+                'database_root','bellhop_executable'};
             for k = 1:numel(keys)
                 s.(keys{k}) = app.Inputs.(keys{k}).Value;
             end
@@ -502,6 +534,7 @@ classdef MonoReverbMapApp < handle
             for k = 1:numel(keys)
                 s.options.(keys{k}) = app.Inputs.(keys{k}).Value;
             end
+            s.options.BoundaryUnresolvedAction = app.Inputs.BoundaryUnresolvedAction.Value;
             s.bottom_override = [];
             if app.Inputs.useBottom.Value
                 s.bottom_override = [app.Inputs.bottomSpeed.Value app.Inputs.bottomDensity.Value ...
@@ -527,7 +560,7 @@ classdef MonoReverbMapApp < handle
             if strcmp(selected, app.Settings.mode), return; end
             previous = app.Settings;
             s = mono_reverb_map_environment('defaults', selected);
-            paths = {'gebco_file','database_root','bellhop_executable','readwrite_directory'};
+            paths = {'gebco_file','database_root','bellhop_executable'};
             for k = 1:numel(paths), s.(paths{k}) = previous.(paths{k}); end
             try
                 [bathy, depth] = mono_reverb_map_environment('map', s);
@@ -571,8 +604,21 @@ classdef MonoReverbMapApp < handle
                 app.ResultLabel.Text = '参数已修改，旧曲线待重算';
                 app.ResultLabel.FontColor = app.Theme.brand_text;
             elseif ~isempty(app.Result)
-                app.ResultLabel.Text = '结果已就绪';
-                app.ResultLabel.FontColor = app.Theme.ok_text;
+                flags = {};
+                if isfield(app.Result,'time_domain_complete') && ~all(app.Result.time_domain_complete)
+                    flags{end+1} = '散射域部分覆盖';
+                end
+                quality = mono_reverb_map_quality(app.Result);
+                flags{end+1} = quality.label;
+                app.ResultLabel.Text = strjoin(flags,' · ');
+                c = quality.csv;
+                verified = isequal(c.spatial_checked,1) && isequal(c.spatial_converged,1) && ...
+                    all([c.spatial_surface_time_converged,c.spatial_bottom_time_converged, ...
+                    c.spatial_total_time_converged]==1) && ...
+                    isfield(app.Result,'boundary_sampling_passed') && app.Result.boundary_sampling_passed && ...
+                    isfield(app.Result,'time_domain_complete') && all(app.Result.time_domain_complete);
+                app.ResultLabel.FontColor = app.Theme.brand_text;
+                if verified, app.ResultLabel.FontColor = app.Theme.ok_text; end
             else
                 app.ResultLabel.Text = '等待计算';
                 app.ResultLabel.FontColor = app.Theme.muted;
@@ -628,9 +674,9 @@ classdef MonoReverbMapApp < handle
             place = sprintf('经度 %.5f°  纬度 %.5f°  ·  距声源 %.3f km', q.longitude, q.latitude, q.distance_km);
             switch q.status
                 case 'cell'
-                    app.ReadoutLabel.Text = sprintf(['%s  ·  方位 %.1f°  距离 %.3f–%.3f km  ·  水深 %.1f m\n' ...
+                    app.ReadoutLabel.Text = sprintf(['%s  ·  方位 %.1f°  距离 %.9g–%.9g km  ·  光标水深 %.1f m / 单元代表水深 %.1f m\n' ...
                         '海面 %s  |  海底 %s  |  总量 %s'], place, q.cell_bearing_deg, ...
-                        q.range_edges_km(1), q.range_edges_km(2), q.bottom_depth_m, ...
+                        q.range_edges_km(1), q.range_edges_km(2), q.cursor_depth_m, q.cell_bottom_depth_m, ...
                         powerLabel(q.surface_db), powerLabel(q.bottom_db), powerLabel(q.total_db));
                 case 'land'
                     app.ReadoutLabel.Text = sprintf('%s  ·  陆地', place);

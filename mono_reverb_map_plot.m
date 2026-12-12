@@ -59,22 +59,22 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
             make_passive(cells);
         end
 
-        % 单元为径向中点的积分区域，岸线上的陆地仍按底图掩膜显示。
-        if ~isempty(depth)
-            mask = ~isfinite(depth) | depth<=0;
-            if any(mask,'all')
-                overlay = image(ax,lon([1 end]),lat([1 end]),base_rgb, ...
-                    'AlphaData',double(mask));
-                make_passive(overlay);
-            end
-        end
         scale = colorbar(ax,'eastoutside');
         scale.Color = theme.ink2;
         scale.Label.String = '单元接收功率贡献（dB，相对单位发射功率）';
         scale.Label.Color = theme.ink2;
         labels = struct('total','总混响贡献','surface','海面混响贡献','bottom','海底混响贡献');
-        title(ax,sprintf('%s  |  接收时间窗 %.6g–%.6g s', ...
-            labels.(component),time_edges(1),time_edges(2)));
+        heading = sprintf('%s  |  接收时间窗 %.6g–%.6g s', ...
+            labels.(component),time_edges(1),time_edges(2));
+        if isfield(result,'time_domain_complete')
+            bins = result.time_s > time_edges(1) & result.time_s <= time_edges(2);
+            if any(~result.time_domain_complete(bins))
+                heading = [heading '  |  散射域部分覆盖'];
+            end
+        end
+        quality = mono_reverb_map_quality(result);
+        heading = [heading '  |  ' quality.label];
+        title(ax,heading);
         legend_colors = [colors.zero;colors.land;colors.water;colors.missing];
         legend_labels = {'模型零贡献','陆地','未计算水域','地形缺测'};
     else
@@ -87,13 +87,8 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
         legend_labels = {'陆地','水域','地形缺测'};
     end
 
-    if any(depth<=0,'all') && any(depth>0,'all') && min(size(depth))>1
-        shoreline = double(depth>0);
-        shoreline(~isfinite(depth)) = NaN;
-        [~,outline] = contour(ax,lon,lat,shoreline,[.5 .5], ...
-            'LineColor',theme.ink2,'LineWidth',.6);
-        make_passive(outline);
-    end
+    % Preview and calculated views share the same shoreline and missing mask.
+    if ~isempty(depth), terrain_overlay(ax,lon,lat,depth,colors,theme.ink2); end
 
     if isfinite(cfg.longitude) && isfinite(cfg.latitude)
         source_lon = wrap_for_view(cfg.longitude,bounds);
@@ -123,6 +118,12 @@ function draw_curves(ax, result, window, callback, theme)
     ylabel(ax,'混响级 (dB)');
     title(ax,'接收点混响时间曲线');
     if ~isempty(result)
+        quality = mono_reverb_map_quality(result);
+        heading = ['接收点混响时间曲线  |  ' quality.label];
+        if isfield(result,'time_domain_complete') && ~all(result.time_domain_complete)
+            heading = [heading '  |  散射域部分覆盖'];
+        end
+        title(ax,heading);
         [~,~,time_edges] = window_data(result,window);
         level = [result.surface_relative_db(:),result.bottom_relative_db(:),result.total_relative_db(:)];
         finite_levels = level(isfinite(level));
@@ -153,7 +154,11 @@ function draw_curves(ax, result, window, callback, theme)
             'Orientation','horizontal','Box','off','AutoUpdate','off');
         key.TextColor = theme.ink2;
         if isempty(finite_levels)
-            note = text(ax,.5,.5,'当前配置下各时格均为模型零功率','Units','normalized', ...
+            message = '已计算积分域内各时格均为模型零功率';
+            if isfield(result,'time_domain_complete') && ~all(result.time_domain_complete)
+                message = ['地形覆盖不足；' message];
+            end
+            note = text(ax,.5,.5,message,'Units','normalized', ...
                 'HorizontalAlignment','center','Color',theme.ink2);
             make_passive(note);
         end
@@ -243,6 +248,7 @@ function info = lookup_cell(result,cfg,window,latitude,longitude,bathy)
     info = struct('status','outside','latitude',latitude,'longitude',lon, ...
         'distance_km',distance,'bearing_deg',bearing,'cell_range_km',NaN, ...
         'cell_bearing_deg',NaN,'range_edges_km',[NaN NaN],'bottom_depth_m',NaN, ...
+        'cursor_depth_m',NaN,'cell_bottom_depth_m',NaN, ...
         'surface_power',NaN,'bottom_power',NaN,'total_power',NaN, ...
         'surface_db',NaN,'bottom_db',NaN,'total_db',NaN,'time_edges_s',[NaN NaN]);
     if nargin >= 6 && ~isempty(bathy)
@@ -250,9 +256,8 @@ function info = lookup_cell(result,cfg,window,latitude,longitude,bathy)
         [x,y,depth] = display_grid(bathy,bounds);
         q = wrap_for_view(lon,bounds);
         if ~isempty(depth) && q>=x(1) && q<=x(end) && latitude>=y(1) && latitude<=y(end)
-            [~,ix] = min(abs(x-q));
-            [~,iy] = min(abs(y-latitude));
-            info.bottom_depth_m = depth(iy,ix);
+            info.bottom_depth_m = interp2(x,y,depth,q,latitude,'linear',NaN);
+            info.cursor_depth_m = info.bottom_depth_m;
             if ~isfinite(info.bottom_depth_m)
                 info.status = 'missing';
                 return;
@@ -284,7 +289,8 @@ function info = lookup_cell(result,cfg,window,latitude,longitude,bathy)
     info.cell_range_km = radial.range_km(ring);
     info.cell_bearing_deg = bearings(k);
     info.range_edges_km = edges(ring:ring+1);
-    info.bottom_depth_m = radial.bottom_depth_m(ring);
+    info.cell_bottom_depth_m = radial.bottom_depth_m(ring);
+    if ~isfinite(info.bottom_depth_m), info.bottom_depth_m=info.cell_bottom_depth_m; end
     info.status = 'cell';
 end
 
@@ -332,13 +338,83 @@ end
 function rgb = bathy_rgb(depth,colors)
     level = max(0,min(1,log1p(max(0,depth))/log1p(3000)));
     rgb = zeros([size(depth),3]);
-    land = depth<=0 & isfinite(depth);
-    missing = ~isfinite(depth);
     for channel = 1:3
         layer = colors.water(channel)+(.15-level)*colors.shade(channel);
-        layer(land) = colors.land(channel);
-        layer(missing) = colors.missing(channel);
+        layer(~isfinite(layer)) = colors.water(channel);
         rgb(:,:,channel) = layer;
+    end
+end
+
+function terrain_overlay(ax,lon,lat,depth,colors,shore_color)
+% Land and coastlines use the bilinear zero curves, as does point lookup.
+% Unknown corners mask the whole interpolation cell. Cache geometry because
+% changing a time window, component, or theme does not change the terrain.
+    if numel(lon)<2 || numel(lat)<2, return; end
+    persistent cached
+    same=~isempty(cached) && isequal(cached.lon,lon) && isequal(cached.lat,lat) && isequaln(cached.depth,depth);
+    if same
+        render_terrain(ax,cached,colors,shore_color); return;
+    end
+    geometry=struct('lon',lon,'lat',lat,'depth',depth,'land_faces',[],'unknown_faces',[], ...
+        'grid_vertices',[],'mixed_faces',[],'mixed_vertices',[],'shoreline',[]);
+    [x,y] = meshgrid(lon,lat);
+    index = reshape(1:numel(depth),size(depth));
+    corners = [reshape(index(1:end-1,1:end-1),[],1), ...
+        reshape(index(1:end-1,2:end),[],1), ...
+        reshape(index(2:end,2:end),[],1),reshape(index(2:end,1:end-1),[],1)];
+    z = depth(corners);
+    unknown = any(~isfinite(z),2);
+    land = all(z<=0,2) & ~unknown;
+    vertices = [x(:) y(:)];
+    geometry.grid_vertices=vertices;
+    geometry.land_faces=corners(land,:);
+    geometry.unknown_faces=corners(unknown,:);
+    mixed = find(~unknown & ~land & any(z<=0,2));
+    polygons = {}; shore={};
+    for k = 1:numel(mixed)
+        row = mixed(k);
+        c=corners(row,:);
+        [p,s]=mono_bilinear_land_polygons(vertices(c([1 2]),1), ...
+            vertices(c([1 4]),2),reshape(z(row,[1 4 2 3]),2,2));
+        polygons=[polygons,p]; shore=[shore,s]; %#ok<AGROW>
+    end
+    polygons = polygons(~cellfun(@isempty,polygons));
+    if ~isempty(polygons)
+        vertices = vertcat(polygons{:});
+        sizes=cellfun(@(p)size(p,1),polygons); offsets=[0 cumsum(sizes)];
+        faces=NaN(numel(sizes),max(sizes));
+        for k=1:numel(sizes), faces(k,1:sizes(k))=offsets(k)+(1:sizes(k)); end
+        geometry.mixed_vertices=vertices;
+        geometry.mixed_faces=faces;
+    end
+    if ~isempty(shore)
+        points=vertcat(shore{:});
+        sizes=cellfun(@(p)size(p,1),shore);
+        ends=cumsum(sizes);
+        points=[points,zeros(size(points,1),1)];
+        points(ends,3)=1;
+        sequence=NaN(size(points,1)+numel(ends),2);
+        ids=(1:size(points,1)).'+[0;cumsum(points(1:end-1,3))];
+        sequence(ids,:)=points(:,1:2);
+        geometry.shoreline=sequence;
+    end
+    cached=geometry;
+    render_terrain(ax,geometry,colors,shore_color);
+end
+
+function render_terrain(ax,g,colors,shore_color)
+    faces={g.land_faces,g.unknown_faces,g.mixed_faces};
+    vertices={g.grid_vertices,g.grid_vertices,g.mixed_vertices};
+    rgb={colors.land,colors.missing,colors.land};
+    for k=1:3
+        if isempty(faces{k}), continue; end
+        h=patch(ax,'Faces',faces{k},'Vertices',vertices{k},'FaceColor',rgb{k}, ...
+            'EdgeColor','none','Tag','terrain_overlay');
+        make_passive(h);
+    end
+    if ~isempty(g.shoreline)
+        h=line(ax,g.shoreline(:,1),g.shoreline(:,2),'Color',shore_color,'LineWidth',.6,'Tag','terrain_shoreline');
+        make_passive(h);
     end
 end
 

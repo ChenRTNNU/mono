@@ -5,6 +5,8 @@ function varargout = mono_reverb_map_environment(action, varargin)
 %   DEPTH = mono_reverb_map_environment('depth', S) 单独查询声源水深。
 %   ENV = mono_reverb_map_environment('preview', S) 查询声源处的水深、声速和底质。
 %   [CFG, ENV] = mono_reverb_map_environment('prepare', S, ENV) 提取整圆计算剖面。
+%   [TERRAIN, EXTENT, STATUS] = mono_reverb_map_environment('terrain', S, BEARINGS, RADIUS)
+%   只提取指定大圆方向的地形，用于独立剖面核验；RADIUS 单位 km。
     switch action
         case 'defaults'
             varargout{1} = defaults(varargin{:});
@@ -27,6 +29,8 @@ function varargout = mono_reverb_map_environment(action, varargin)
             varargout{1} = preview(varargin{1});
         case 'prepare'
             [varargout{1}, varargout{2}] = prepare(varargin{:});
+        case 'terrain'
+            [varargout{1:nargout}] = geographic_terrain(varargin{:});
         otherwise
             error('mono:EnvironmentAction','未知环境操作：%s。',action);
     end
@@ -44,9 +48,7 @@ function settings = defaults(mode)
         'display_window_s',0.5,'woa_period',0,'ssp_file','','bottom_override',[], ...
         'flat_depth_m',180,'flat_speed_mps',1500,'options',core.options, ...
         'database_root',root,'gebco_file',fullfile(root,'GEBCO','GEBCO_2022.nc'), ...
-        'readwrite_directory',fullfile(parent,'Matlab','ReadWrite'), ...
         'bellhop_executable',fullfile(parent,'windows-bin-20201102','bellhop.exe'));
-    settings.options.BeamRayCount = 361;
     if strcmp(mode,'flat')
         settings.bounds_deg = [122.74 122.86 30.85 30.95];
         settings.maximum_range_km = 4;
@@ -54,6 +56,7 @@ function settings = defaults(mode)
         settings.duration_s = 8;
         settings.tx_depth_m = 100;
         settings.rx_depth_m = 100;
+        settings.options.ReverberationMaxSpatialRefinements = 4;
     end
 end
 
@@ -224,25 +227,31 @@ function [cfg,env] = prepare(settings,env)
     cfg.ssp_m_mps = env.ssp_m_mps;
     cfg.azimuth_deg = (0:settings.bearing_count-1)*(360/settings.bearing_count);
     cfg.map_window_s = settings.display_window_s;
-    cfg.readwrite_directory = settings.readwrite_directory;
     cfg.bellhop_executable = settings.bellhop_executable;
-    cfg.options = settings.options;
+    for name = fieldnames(settings.options).'
+        cfg.options.(name{1}) = settings.options.(name{1});
+    end
     cfg.options.BottomSoundSpeedMps = env.bottom.speed;
     cfg.options.BottomDensityGcm3 = env.bottom.rho;
     cfg.options.BottomAttenuationDbPerWavelength = env.bottom.atten;
+    radius = cfg.maximum_range_km;
+    if cfg.options.ReverberationExtendScatteringDomain
+        radius = max(radius,max(cfg.ssp_m_mps(:,2))*cfg.duration_s/2000);
+    end
     if strcmp(settings.mode,'flat')
-        cfg.terrain_km_m = [0 env.source_depth_m; cfg.maximum_range_km env.source_depth_m];
-        env.radial_extent_km = repmat(cfg.maximum_range_km,size(cfg.azimuth_deg));
+        cfg.terrain_km_m = [0 env.source_depth_m; radius env.source_depth_m];
+        env.radial_extent_km = repmat(radius,size(cfg.azimuth_deg));
         env.radial_status = repmat({'water'},size(cfg.azimuth_deg));
     else
-        [cfg.terrain_km_m,env.radial_extent_km,env.radial_status] = geographic_terrain(settings,cfg.azimuth_deg);
+        [cfg.terrain_km_m,env.radial_extent_km,env.radial_status] = geographic_terrain(settings,cfg.azimuth_deg,radius);
     end
+    env.radial_extent_reference = 'last_known_wet_sample_before_core_clipping';
+    if strcmp(settings.mode,'flat'), env.radial_extent_reference = 'provided_flat_profile_extent'; end
 end
 
-function [terrain,extent,status] = geographic_terrain(settings,bearings)
+function [terrain,extent,status] = geographic_terrain(settings,bearings,radius)
     lon0 = settings.longitude;
     lat0 = settings.latitude;
-    radius = settings.maximum_range_km;
     % 球面圆的外包矩形独立于地图选框，经度在声源附近展开。
     arc = rad2deg(radius/6371.0088);
     latitude_bounds = [max(-90,lat0-arc) min(90,lat0+arc)];
@@ -252,7 +261,6 @@ function [terrain,extent,status] = geographic_terrain(settings,bearings)
         half_lon = asind(sind(arc)/cosd(lat0));
     end
     bathy = read_gebco(settings.gebco_file,[lon0-half_lon lon0+half_lon latitude_bounds],[Inf Inf]);
-    interpolant = griddedInterpolant({bathy.lon,bathy.lat},bathy.depth,'linear','none');
     % 地形采样独立于环带积分。在粗环带内仍可截断第一处陆地。
     km_per_degree = pi*6371.0088/180;
     grid_step = km_per_degree * min(median(diff(bathy.lat)),median(diff(bathy.lon))*cosd(lat0));
@@ -263,24 +271,23 @@ function [terrain,extent,status] = geographic_terrain(settings,bearings)
     status = repmat({'water'},size(bearings));
     for k = 1:numel(bearings)
         % 球面正算直接采用正北 0°、顺时针角度。
-        [lon,lat] = sonar_destination(lon0,lat0,bearings(k),range_km);
-        lon = lon0+mod(lon-lon0+180,360)-180;
-        depth = interpolant(lon,lat);
-        depth(1) = interpolant(lon0,lat0);
-        first_land = find(depth<=0,1);
-        if isempty(first_land)
-            first_land = numel(depth)+1;
-        else
+        % Include every crossed grid line before looking for land. Within a
+        % bilinear cell a curved track can enter land and return to water.
+        [rr,depth] = mono_geographic_profile(bathy,lon0,lat0,bearings(k),range_km);
+        stop = find(~isfinite(depth) | depth<=0,1);
+        if isempty(stop)
+            stop = numel(depth)+1;
+        elseif isfinite(depth(stop))
             status{k} = 'blocked_by_land';
+        else
+            status{k} = 'missing_outer_bathymetry';
         end
-        first_missing = find(~isfinite(depth(1:first_land-1)),1);
-        if ~isempty(first_missing)
-            error('mono:MissingBathymetry','方位 %.2f°、距声源 %.3f km 缺少地形数据。', ...
-                bearings(k),range_km(first_missing));
-        end
-        extent(k) = range_km(first_land-1);
-        last_sample = min(first_land,numel(depth));
-        terrain{k} = [range_km(1:last_sample) depth(1:last_sample)];
+        % Last known wet sample; the core alone computes the retained shore
+        % segment and its numerical integration boundary.
+        extent(k) = 0;
+        if stop>1, extent(k) = rr(stop-1); end
+        last_sample = min(stop,numel(depth));
+        terrain{k} = [rr(1:last_sample) depth(1:last_sample)];
     end
 end
 
@@ -381,9 +388,12 @@ end
 
 function cfg = core_defaults()
     root = fileparts(mfilename('fullpath'));
-    core_directory = fullfile(root,'Mono_Rev_code_revised');
+    core_directory = fullfile(root,'Mono_Rev_code_physical');
     previous_path = path;
     restore_path = onCleanup(@()path(previous_path));
-    addpath(core_directory,'-begin');
+    addpath(root,core_directory,'-begin');
+    previous_directory = pwd;
+    restore_directory = onCleanup(@()cd(previous_directory));
+    cd(core_directory);
     cfg = reverberation_param();
 end
