@@ -32,13 +32,17 @@ function [chosen,quality,files]=mono_select_boundary_sampling(beam,opt,env_depth
         end
         if refine_angle
             beam(4)=2*beam(4)-1;
+            fine=evaluate(beam,step,sprintf('fan%d',level));
+            files=[files,fine.files]; %#ok<AGROW>
+        else
+            % Last iteration's selected fan already has this exact beam and step.
+            fine=coarse;
         end
-        fine=evaluate(beam,step,sprintf('fan%d',level));
         delta=diff(beam(2:3))/(beam(4)-1);
         shifted_beam=beam+[0,delta/2,-delta/2,-1];
         shifted=evaluate(shifted_beam,step,sprintf('fan%d_shift',level));
         chosen=evaluate(beam,step/2,sprintf('fan%d_step',level));
-        files=[files,fine.files,shifted.files,chosen.files]; %#ok<AGROW>
+        files=[files,shifted.files,chosen.files]; %#ok<AGROW>
 
         unresolved=[unresolved_paths(fine),unresolved_paths(shifted),unresolved_paths(chosen)];
         cmp_density=compare_layered(coarse,fine,win_bins,pulse_s,abs_power_floor);

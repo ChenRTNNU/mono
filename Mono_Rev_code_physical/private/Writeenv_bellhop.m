@@ -1,4 +1,4 @@
-function Writeenv_bellhop(filename,freq,ssp,sd,r,rd,zbox,rbox,para,Beam,Type,absorption_model,ray_step_m,bottom_bc)
+function Writeenv_bellhop(filename,freq,ssp,sd,r,rd,zbox,rbox,para,Beam,Type,absorption_model,ray_step_m,bottom_bc,expanded_uniform)
 % 功能  生成 Bellhop 算例的环境文件。
 % 输入  filename 为路径根名，freq 为频率（Hz），ssp 为 2×N 深度与声速表，sd/rd 为源和接收深度（m），r 为接收距离（km），zbox/rbox 为计算框（m/km），para 为 10 项介质参数，Beam 为射线角设置，Type 为运行模式，可选 absorption_model（默认 'thorp'）、ray_step_m（默认 0 m）和 bottom_bc（默认 'A*'，可选 'R*' 刚性底用于零幅值截断几何追踪）。
 % 输出  无返回。写入同根名 .env，与外部 .bty 配套。
@@ -94,6 +94,8 @@ else     %标志项不为-929 依次给出各角度
 
     angle_format='%f ';
     if strncmp(Type,'RG',2), angle_format='%.16g '; end
+    % Round-trip each double from the original Bellhop uniform grid.
+    if nargin>=15 && expanded_uniform, angle_format='%.17g '; end
     for i=1:length(Beam)
         fprintf(fid,angle_format,Beam(i));
     end

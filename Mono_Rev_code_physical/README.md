@@ -31,7 +31,9 @@ t = validate_mono_reverberation_revised();
 - 若提供 `cfg.map_window_s`，宽度须为曲线时间步长的正整数倍。返回 `map_time_edges_s` 以及各有效径向的 `surface_cell_power` 和 `bottom_cell_power`，矩阵的行对应环带，列对应地图时段。功率已按扇区面积折算并按时段平均，最后一段按实际宽度平均。地图启用时，散射域覆盖时窗使用曲线总时长。
 - 主入口各径向的 `surface_cell_area_m2` / `bottom_cell_area_m2` 与地图功率均为扇区口径（m²），即使未请求地图时序，面积仍为扇区面积。明确别名为 `*_sector_cell_area_m2`，历史整环面积保留为 `full_ring_*_cell_area_m2`。低级径向内核继续输出 `cell_area_reference='full_ring'` 的整环面积。`reverberation_map_areas(result)` 在有明确 `sector_weight` 时仅升级面积、从不修改功率，可以重复调用；缺权重或缺面积的旧字段不补猜。独立方位拼接方先分配功率，再调用该转换。
 - `reverberation_result(cfg, output_dir)`：计算并保存 `reverberation_result.mat`、`reverberation_result.csv` 和三分量 PNG。CSV 的 `time_domain_complete` 表示相应时间格的散射域覆盖状态。
-- 大算例可设 `cfg.options.ReverberationDiscardParsedRays=true`。完整读取并校验发射角后释放该批原始 RAY，读取失败或达到轨迹容量上限的文件保留供诊断。配合 `ReverberationKeepIntermediateRays=true` 时保留 ENV、BTY、SBP、PRT 和路径诊断。
+- 独立入口默认保留原始文件。大算例建议设 `cfg.options.ReverberationKeepIntermediateRays=false` 并保持 `ReverberationDeferCleanup=false`，启用逐批释放及空间监控（需要 MATLAB JVM）。默认保留磁盘空间 2048 MiB（`ReverberationDiskReserveMiB`），单批上限 2048 MiB（`ReverberationBatchLimitMiB`）。约每 100 ms 采样一次，可能短暂超限。严格拒绝时预计超过 32 MiB（`ReverberationDiagnosticLimitMiB`）的诊断改存摘要，空间不足时可跳过保存。设置 `ReverberationReuseProfiles=true` 可在该模式下对完全相同的全向剖面启用同次运行内的结果复用。
+- 逐批保护会按原始角网格拆分大角扇。运行中达到上限的 85% 时，对多条声线主动减半重试，检查结束时超限也会重试。单条声线仍超限或实际磁盘剩余空间不足时停止。分批结果按原顺序拼接后进行跨批次的相邻声线计算。可设 `cfg.options.ReverberationTraceBatches=true` 打印角扇分批信息。
+- 仅需丢弃已解析 RAY 时，可设 `cfg.options.ReverberationDiscardParsedRays=true` 并保留 `ReverberationKeepIntermediateRays=true`。完整读取并校验发射角后释放该批原始 RAY，读取失败或达到轨迹容量上限的文件保留供诊断。此模式保留 ENV、BTY、SBP、PRT 和路径诊断，未启用逐批空间保护。
 - `plot_surface_bottom_total_reverberation(source, ...)`：支持默认模板、参数结构体、已算结果 MAT，以及通过显式文件路径导入旧 DAT/MAT 参数文件（项目外副本可直接传入数据文件路径，并通过 `Overrides=struct('bellhop_executable', ...)` 指定 Bellhop）。
 - `test_mono_reverberation_revised([legacy_mat, legacy_dat])`：不启动 Bellhop 的解析与散射核回归。项目外未传入历史文件路径时自动跳过旧 DAT/MAT 一致性核对。
 - `validate_mono_reverberation_revised([output_dir, bellhop_executable])`：含平底、斜底、线性声速、单程反射与 Thorp 吸收、严格拒绝和窄角扇拒绝的完整验证。

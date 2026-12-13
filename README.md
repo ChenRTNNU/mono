@@ -18,7 +18,7 @@ mono_reverb_map_app           % GEBCO、WOA18、底质数据库
 
 ## 数据与模型
 
-本机默认读取 `GEBCO/GEBCO_2022.nc`、`WOA` 和 `Sediment`。可在「数据路径」设置 GEBCO、数据库根目录和 Bellhop。平底等声速用镜像路径，斜底或变声速用 Bellhop 的几何声线在真实界面求解。每次运行的传播文件位于 `output` 下的独立目录。
+本机默认读取 `GEBCO/GEBCO_2022.nc`、`WOA` 和 `Sediment`。可在「数据路径」设置 GEBCO、数据库根目录和 Bellhop。平底等声速用镜像路径，斜底或变声速用 Bellhop 的几何声线在真实界面求解。每次运行在 `output` 下使用独立目录，默认逐批释放 Bellhop 临时文件。
 
 地图坐标表示边界散射位置，色标表示该扇区环带在所选接收时窗内的平均功率贡献，相对单位发射功率。地图和曲线使用同一组逐环带脉冲分箱，总混响在功率域合并海面和海底，跨展示时段按时长加权。曲线对应实际积分域。地形覆盖不足时，图题和 CSV 标记受影响的时段。当前采用单声源、水平同址收发、N×2D 边界散射模型。 [物理版内核说明](Mono_Rev_code_physical/README.md)
 
@@ -54,6 +54,31 @@ density = r.bottom_cell_power ./ r.bottom_cell_area_m2(:);
 - Bellhop 斜底地图通过同窗功率核对。独立内核的五组参考算例通过，最大声级误差为 0.0138 dB。 [物理参考算例](validation/physical_boundary_checked_20261211/boundary_reference_metrics.csv)
 - GEBCO 0° 短径向在修复坡折补射与近源网格后通过严格验证。最终 96 个环带，声线抽样最大局部差 0.0360 dB，目标门空间差 0.0277 dB，同窗地图与曲线功率最大相对差 3.43×10⁻¹⁶。 [北向严格复测日志](validation/north_strict_final_20261211.log) · [方位指标](validation/north_strict_final_20261211/bearing_quality.csv)
 - 默认 24 方位的首次严格计算在 0° 写满 D 盘时中止。按原配置续跑后，0° 长径向在初始网格未通过声线抽样验收。角密度、半步移角和减半积分步长的最大局部差分别为 0.2203、0.2948 和 0.0122 dB。未进入空间加密，也没有可用于整圆核对的严格结果。其余方位独立写检查点。 [逐方位状态](validation/default24_bearing_audit_20261211/strict_run_status.csv) · [0° 事件分类](validation/default24_bearing_audit_20261211/bearing_01/unresolved_events_by_reason.csv)
+
+## 控制磁盘占用与重复计算
+
+地图默认只同时保留一批 Bellhop 工作文件。主角扇、坡折补射和局部补射读取后立即释放各自的 ENV、BTY、SBP、PRT、RAY 和控制台输出。出现异常时也尝试清理，若正常读取后未能清理则停止下一批。不会清扫历史运行目录。强制结束 MATLAB 或断电可能留下当批文件。
+
+以下设置可以在调用 `mono_reverb_map_environment('prepare',settings,[])` 前写入 `settings.options`。独立内核可直接设置 `cfg.options`。
+
+| 选项 | 地图默认值 | 含义 |
+| --- | --- | --- |
+| `ReverberationKeepIntermediateRays` | `false` | 调试时可设为 `true` 保留原始文件。保留或延期清理模式会关闭逐批空间保护和跨方位复用，建议只用于小算例。 |
+| `ReverberationDiskReserveMiB` | 2048 | 输出盘剩余空间低于该值时停止。 |
+| `ReverberationBatchLimitMiB` | 2048 | 按发射角拆分大批次。运行中接近上限或结束时超限会清理该批、减半重试。单条声线及输入仍超限时停止。 |
+| `ReverberationTraceBatches` | `false` | 设为 `true` 后，在 MATLAB 命令窗口输出每组角扇的声线数、分批宽度，以及本轮累计峰值、启动次数和重试次数。 |
+| `ReverberationDiagnosticLimitMiB` | 32 | 严格抽样失败时，若详细诊断预计超过该值或可用空间，只写误差、路径计数等摘要。空间仍不足时只报告错误。 |
+| `ReverberationReuseProfiles` | `true` | 在同一次计算中，收发均为全向且地形、声速、积分范围与上一个通过抽样的计算完全一致时，复用其结果。 |
+
+主角扇、坡折补射和其他局部补射共用分批逻辑。按原始角网格顺序逐批读取，校验角度和条数后拼回完整角扇，再处理相邻声线和收敛判据。预计超过 128 MiB 的角扇每批最多 256 条。分批减少同一时刻的文件占用，累计写入量仍与总声线数和轨迹长度有关。
+
+逐批保护需要 MATLAB JVM，在 Bellhop 启动前、运行中约每 100 ms 及结束时检查。采样间隔内可能短暂超限，请为同时运行的其他任务留足空间。实际剩余磁盘空间不足时直接报 `sonar:DiskReserve`。单条声线仍超限时报 `sonar:RayBatchLimit`。手动保存的 MAT、CSV、PNG 另占空间。结果中 `radials{k}.peak_batch_bytes` 为受监控的最大单批文件字节数（含重试），`ray_files` 记录角扇使用过的文件名，拆分的各批次复用同一个文件名。`reused_from_bearing_index(k)` 大于零表示复用来源方位的序号。缓存只在内存中使用，不写长期缓存。
+
+### 短算例复测
+
+MATLAB R2022a 下与提交 `e2a3060` 交替各跑两次，取平均耗时。平底全向 8 方位、1 s 从 0.940 s 降到 0.182 s。GEBCO 北向单方位、参考半径 40 m、0.04 s 从 13.71 s 降到 11.59 s，计算结束时的中间文件从 200 个（130.48 MiB）降到 0 个，优化版最大单批为 17.54 MiB。两组的三条曲线、目标门总功率、环带功率、网格、到达数及收敛状态与基线逐项一致。短算例未覆盖默认 24 方位长时计算。
+
+在项目根目录执行 `addpath('validation'); validate_workspace_limits(tempname)` 可复核相同剖面复用、剖面变化后重算、空间保护、抽样拒绝及文件清理。
 
 ## 原修订版验证记录
 

@@ -42,6 +42,20 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     physical_corner=abs(diff(slope))>1e-10;
     plane=cumsum([1;physical_corner]);
     corners=terrain(find(physical_corner)+1,1);
+    % Cell geometry does not depend on the ray pair or its bounce count.
+    segments=discretize(ranges,terrain(:,1));
+    cell_z=terrain(segments,2)+reshape(slope(segments),[],1).*(ranges-terrain(segments,1));
+    cell_speed=interp1(ssp(1,:),ssp(2,:),[0;cell_z],'linear');
+    scatter_z=interp1(terrain(:,1),terrain(:,2),ranges,'linear');
+    on_corner=false(size(ranges));
+    if ~isempty(corners)
+        nearest=interp1([corners(1)-1;corners;corners(end)+1], ...
+            [corners(1);corners;corners(end)],ranges,'nearest','extrap');
+        on_corner=abs(ranges-nearest)<1e-6;
+    end
+    speed_at=griddedInterpolant(ssp(1,:).',ssp(2,:).','linear','none');
+    minimum_water_depth=min(terrain(:,2));
+    maximum_water_depth=max(terrain(:,2));
     absorption_db_per_km=0;
     if strcmpi(opt.WaterAbsorptionModel,'thorp')
         absorption_db_per_km=sonar_thorp_absorption(opt.CenterFrequencyHz);
@@ -72,6 +86,13 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     enable_nonlin_refinement=option_value(opt,'EnableNonlinearBracketRefinement',true);
     discard_parsed_rays=option_value(opt,'ReverberationDiscardParsedRays',false);
     validateattributes(discard_parsed_rays,{'logical'},{'scalar'});
+    compact=~option_value(opt,'ReverberationKeepIntermediateRays',true) && ...
+        ~option_value(opt,'ReverberationDeferCleanup',false);
+    batch_peak=0;
+    batch_count=0;
+    if compact
+        assert(usejava('jvm'),'sonar:RayWorkspace','节省磁盘模式需要 MATLAB JVM。');
+    end
 
     % 确定基础角扇端点与是否启用自适应近垂直局部角阶梯
     if beam(1)==-929
@@ -92,7 +113,8 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     corner_candidates=cell(0,1);
     aux_call_counter=0;
 
-    report_text=launch_rays(name,beam);
+    split_retries=0;
+    [rays,primary_limit]=trace_fan(name,beam);
 
     item=struct('Narr',0,'A',zeros(0,1),'delay',complex(zeros(0,1)), ...
         'SrcDeclAngle',zeros(0,1),'RcvrDeclAngle',zeros(0,1), ...
@@ -111,7 +133,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         'raw_topology_candidates',0,'corner_ray_files',{{}},'corner_candidates',struct([]), ...
         'uncovered_near_vertical_cells',zeros(1,2), ...
         'unclassified_boundary_events',0,'out_of_domain_rays',0, ...
-        'trajectory_limit',contains(report_text,'Insufficient storage for ray trajectory','IgnoreCase',true), ...
+        'trajectory_limit',primary_limit, ...
         'surface_direct_paths',zeros(0,6), ...
         'surface_direct_details',struct('cell_index',{},'range_m',{},'launch_deg',{}, ...
             'incidence_deg',{},'delay_s',{},'arc_length_m',{},'spreading',{},'power',{},'loss_db',{}), ...
@@ -137,11 +159,10 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             'near_caustic_amplitude_unsupported_count',0,'caustic_events',caustic_events));
 
     % 读取主角扇全部射线
-    rays=read_ray_file_all(ray_file);
     diagnostics.ray_count=numel(rays);
-    if discard_parsed_rays && ~diagnostics.trajectory_limit
+    if (compact || discard_parsed_rays) && ~diagnostics.trajectory_limit
         assert_primary_angles(rays);
-        discard_ray_file(ray_file);
+        if ~compact, discard_ray_file(ray_file); end
     end
 
     % S2.5: 自适应近垂直局部角阶梯（按最小距离、时窗与声速比计算所需角域，移相不缩盲锥）
@@ -361,6 +382,10 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     diagnostics.refinement_ray_files=aux_ray_files;
     diagnostics.all_ray_files=[{ray_file},diagnostics.corner_ray_files,aux_ray_files];
     diagnostics.discarded_ray_files=discarded_ray_files;
+    diagnostics.compact_workspace=compact;
+    diagnostics.peak_batch_bytes=batch_peak;
+    diagnostics.bellhop_launches=batch_count;
+    diagnostics.batch_retries=split_retries;
     if ~isempty(corner_candidates), diagnostics.corner_candidates=vertcat(corner_candidates{:}); end
     diagnostics.domain_truncation.out_of_domain_rays=diagnostics.out_of_domain_rays;
     diagnostics.domain_truncation.relevant_truncation_details=relevant_trunc_details;
@@ -1133,7 +1158,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
                 end
             end
             if strcmp(status,'unresolved') && branch.valid && all(side_all_match) && ~isempty(reciprocal_depth)
-                pair_bound_s=corner_pair_delay_bound(left(1:tail,7),right(1:tail,7),ranges(cell_index));
+                pair_bound_s=corner_pair_delay_bound(left(1:tail,7),right(1:tail,7),cell_index);
                 if pair_bound_s>max_time+32*eps(max_time)
                     status='outside_window_bound';
                 end
@@ -1158,18 +1183,17 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         end
     end
 
-    function delay=corner_pair_delay_bound(left_prefix,right_prefix,range_m)
+    function delay=corner_pair_delay_bound(left_prefix,right_prefix,index)
         % 已验证的碰撞序列给出总竖向路程的下界。与横向净位移代入
         % 三角不等式，得到任意同拓扑射线的弧长下界；对腿用端点斜距。
-        minimum_water_depth=min(terrain(:,2));
-        maximum_water_depth=max(terrain(:,2));
+        range_m=ranges(index);
         first_clearance=[source_depth, ...
             max([0,minimum_water_depth-source_depth,source_depth-maximum_water_depth])];
         vertical_left=first_clearance(left_prefix(1))+minimum_water_depth*nnz(diff(left_prefix));
         vertical_right=first_clearance(right_prefix(1))+minimum_water_depth*nnz(diff(right_prefix));
         scatter_depth=0;
         if left_prefix(end)==2
-            scatter_depth=interp1(terrain(:,1),terrain(:,2),range_m,'linear');
+            scatter_depth=scatter_z(index);
         end
         round_trip_length=hypot(range_m,min(vertical_left,vertical_right))+ ...
             hypot(range_m,reciprocal_depth-scatter_depth);
@@ -1243,19 +1267,19 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             direction=direction/norm(direction);
             angle_deg=atan2d(direction(2),direction(1));
             if layer==1
-                depth=0;
+                c_boundary=cell_speed(1);
                 gradient=0;
                 normal=-direction(2);
             else
-                local_segment=segment_at(terrain,ranges(cell_index));
-                if plane(local_segment)~=a(8) || any(abs(corners-ranges(cell_index))<1e-6)
+                local_segment=segments(cell_index);
+                if plane(local_segment)~=a(8) || on_corner(cell_index)
                     diagnostics.skipped_candidate_cells=diagnostics.skipped_candidate_cells+1;
                     add_unresolved_event('corner_refinement',2,[alpha_left,alpha_right], ...
                         [ranges(cell_index),ranges(cell_index)],cell_index,delay_s, ...
                         'scatter_cell_on_bottom_corner_or_wrong_plane');
                     continue
                 end
-                depth=terrain(local_segment,2)+slope(local_segment)*(ranges(cell_index)-terrain(local_segment,1));
+                c_boundary=cell_speed(cell_index+1);
                 gradient=slope(local_segment);
                 normal=(direction(2)-direction(1)*gradient)/hypot(1,gradient);
             end
@@ -1266,7 +1290,6 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
                     'grazing_or_near_caustic_denominator');
                 continue
             end
-            c_boundary=interp1(ssp(1,:),ssp(2,:),depth,'linear');
             spreading=cosd(alpha)*c_boundary/c_source / ...
                 (ranges(cell_index)*dr_dalpha*normal*hypot(1,gradient));
             assert(isfinite(spreading) && spreading>0,'sonar:BoundaryRayAmplitude','射线管扩展无效。');
@@ -1296,32 +1319,113 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         diagnostics.mapped(cell_index,layer)=target.Narr;
     end
 
-    function report=launch_rays(stem,angles)
+    function [fan_rays,limited]=trace_fan(stem,fan_input)
+        % Only split the Bellhop I/O. All downstream ray pairing, including
+        % neighbors straddling a chunk boundary, sees the original full fan.
+        file=fullfile(folder,[stem '.ray']);
+        uniform=fan_input(1)==-929;
+        if uniform
+            % Replicate Writeenv_bellhop %f and SubTab_dble, not linspace
+            % over independently rounded endpoints for each subinterval.
+            ends=sscanf(sprintf('%f ',fan_input(2:3)),'%f');
+            total=fan_input(4);
+            delta_deg=(ends(2)-ends(1))/(total-1);
+            offsets=(0:total-1)*delta_deg;
+            requested_deg=ends(1)+offsets;
+        else
+            requested_deg=sort(fan_input(:).');
+            total=numel(requested_deg);
+        end
+        width=total;
+        if compact
+            cap_mib=option_value(opt,'ReverberationBatchLimitMiB',2048);
+            validateattributes(cap_mib,{'numeric'},{'scalar','real','positive','finite'});
+            % Estimate from horizontal extent and nominal step. Steep rays
+            % can be longer, so monitor actual bytes and bisect on demand.
+            estimate=56*max(1,1000*rbox/effective_step);
+            width=min(total,max(1,floor(0.40*double(cap_mib)*2^20/estimate)));
+            % For large jobs bound each launch even when grazing geometry
+            % makes the horizontal estimate optimistic. The standard 2D
+            % build can emit 100000 points per ray (about 5.4 MiB).
+            if total*estimate>128*2^20, width=min(width,256); end
+        end
+        first_ray=1;
+        limited=false;
+        while first_ray<=total
+            last_ray=min(first_ray+width-1,total);
+            ids=first_ray:last_ray;
+            partial=numel(ids)<total;
+            if partial
+                send=requested_deg(ids);
+            else
+                send=fan_input;
+            end
+            [guard,owned]=mono_ray_workspace(fullfile(folder,stem),compact); %#ok<ASGLU>
+            [report,retry]=launch_rays(stem,send,uniform && partial,numel(ids)>1);
+            if ~retry
+                limited=limited || contains(report,'Insufficient storage for ray trajectory','IgnoreCase',true);
+                piece=read_ray_file_all(file);
+                if compact
+                    assert(numel(piece)==numel(ids) && all(abs([piece.alpha]-requested_deg(ids))<1e-9), ...
+                        'sonar:BoundaryRayRead','分批声线的数量、顺序或角度不匹配：%s',file);
+                end
+                if ~partial
+                    fan_rays=piece;
+                else
+                    if first_ray==1, fan_rays(1,total)=piece(1); end
+                    fan_rays(ids)=piece;
+                end
+            end
+            clear guard
+            if compact
+                assert(~any(isfile(owned)),'sonar:WorkspaceCleanup','临时文件未能释放，停止后续批次。%s',file);
+            end
+            if retry
+                split_retries=split_retries+1;
+                width=floor(numel(ids)/2);
+            else
+                first_ray=last_ray+1;
+            end
+        end
+        if compact && option_value(opt,'ReverberationTraceBatches',false)
+            fprintf('RAY_FAN %s rays=%d width=%d peak_MiB=%.3f launches=%d retries=%d\n', ...
+                stem,total,width,batch_peak/2^20,batch_count,split_retries);
+        end
+        if compact, discarded_ray_files{end+1}=file; end
+    end
+
+    function [report,retry]=launch_rays(stem,angles,expanded,can_split)
         Write_bty(stem,bty);
         run_type='RG';
+        bc='A*';
+        if has_ext_env && strcmpi(rg_bottom_bc,'R*')
+            bc='R*';
+        elseif has_ext_env && rg_sbp_boost_db>0
+            write_constant_sbp(stem,rg_sbp_boost_db);
+            run_type='RG*';
+        end
         if has_ext_env
-            if strcmpi(rg_bottom_bc,'R*')
-                Writeenv_bellhop(stem,opt.CenterFrequencyHz,ssp,source_depth,ranges(end)/1000,env_depth/2, ...
-                    zbox,rbox,bottom,angles,'RG',opt.WaterAbsorptionModel,step,'R*');
-            elseif rg_sbp_boost_db>0
-                write_constant_sbp(stem,rg_sbp_boost_db);
-                run_type='RG*';
-                Writeenv_bellhop(stem,opt.CenterFrequencyHz,ssp,source_depth,ranges(end)/1000,env_depth/2, ...
-                    zbox,rbox,bottom,angles,run_type,opt.WaterAbsorptionModel,step,'A*');
-            else
-                Writeenv_bellhop(stem,opt.CenterFrequencyHz,ssp,source_depth,ranges(end)/1000,env_depth/2, ...
-                    zbox,rbox,bottom,angles,'RG',opt.WaterAbsorptionModel,step,'A*');
-            end
+            Writeenv_bellhop(stem,opt.CenterFrequencyHz,ssp,source_depth,ranges(end)/1000,env_depth/2, ...
+                zbox,rbox,bottom,angles,run_type,opt.WaterAbsorptionModel,step,bc,expanded);
         else
             Writeenv_bellhop(stem,opt.CenterFrequencyHz,ssp,source_depth,ranges(end)/1000,env_depth/2, ...
-                zbox,rbox,bottom,angles,'RG',opt.WaterAbsorptionModel,step);
+                zbox,rbox,bottom,angles,run_type,opt.WaterAbsorptionModel,step);
         end
-        sonar_run_bellhop(folder,stem,executable);
+        retry=false;
+        batch_count=batch_count+1;
+        if compact
+            [bytes,retry]=mono_guarded_bellhop(folder,stem,executable,opt,can_split);
+            batch_peak=max(batch_peak,bytes);
+            if retry, report=''; return; end
+        else
+            sonar_run_bellhop(folder,stem,executable);
+        end
         assert(isfile([stem '.ray']) && isfile([stem '.prt']), ...
             'sonar:BellhopFailed','Bellhop 未生成 RAY 或 PRT：%s',stem);
         report=fileread([stem '.prt']);
-        assert(~contains(report,'FATAL ERROR','IgnoreCase',true), ...
-            'sonar:BellhopFailed','Bellhop 射线计算失败：%s',[stem '.prt']);
+        if contains(report,'FATAL ERROR','IgnoreCase',true)
+            error('sonar:BellhopFailed','Bellhop %s 失败。%s',stem,report(max(1,end-2047):end));
+        end
     end
 
     function rays_out=read_ray_file_all(file_path)
@@ -1358,7 +1462,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         % 均匀角扇端点以六位小数写入 ENV。
         assert(numel(traced)==numel(requested) && all(diff(traced)>0) && ...
             all(abs(traced-requested)<=5.001e-7), ...
-            'sonar:BoundaryRayRead','主角扇 RAY 发射角与请求不一致，已保留原始文件：%s',ray_file);
+            'sonar:BoundaryRayRead','主角扇 RAY 发射角与请求不一致：%s',ray_file);
     end
 
     function discard_ray_file(file_path)
@@ -1381,27 +1485,27 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             abs(coordinates(1,1))<1e-6 && abs(coordinates(1,2)-source_depth)<1e-6, ...
             'sonar:BoundaryRayRead','RAY 坐标不完整或源点与输入不一致。');
         [hits,unclassified,exit_info]=trace_hits(coordinates,counts(2:3),terrain,slope,plane, ...
-            corners,ssp,bottom,collision_tolerance,amp_cutoff,zbox,rbox);
+            corners,ssp,bottom,collision_tolerance,amp_cutoff,zbox,rbox,speed_at);
     end
 
     function [sampled,file]=shoot_corner_angles(angles,round_number)
         stem=sprintf('%s_corner_%02d',name,round_number);
         file=fullfile(folder,[stem '.ray']);
         assert(~isfile(file) && ~isfile([stem '.prt']),'sonar:OutputExists','不能复用旧射线文件：%s',file);
-        report=launch_rays(stem,angles);
-        if contains(report,'Insufficient storage for ray trajectory','IgnoreCase',true)
+        [corner_rays,limited]=trace_fan(stem,angles);
+        if limited
             diagnostics.trajectory_limit=true;
         end
-        assert(~contains(report,'Insufficient storage for ray trajectory','IgnoreCase',true), ...
+        assert(~limited, ...
             'sonar:BoundaryRayRead','坡折补射线未输出完整轨迹：%s',file);
-        handle=fopen(file,'rt');
-        assert(handle>=0,'sonar:BoundaryRayRead','无法读取射线文件 %s。',file);
-        cleanup=onCleanup(@()fclose(handle));
-        assert(read_header(handle,opt.CenterFrequencyHz)==numel(angles), ...
+        assert(numel(corner_rays)==numel(angles), ...
             'sonar:BoundaryRayRead','坡折补射线数与请求不一致。');
         sampled=cell(size(angles));
         for index=1:numel(angles)
-            [alpha,hit,unc,ex]=read_ray(handle);
+            alpha=corner_rays(index).alpha;
+            hit=corner_rays(index).hits;
+            unc=corner_rays(index).unclassified;
+            ex=corner_rays(index).exit_info;
             assert(abs(alpha-angles(index))<1e-10,'sonar:BoundaryRayRead','坡折补射线角度与请求不一致。');
             % RT-3c: 不再静默丢弃补射线中的未分类或域外诊断
             diagnostics.unclassified_boundary_events=diagnostics.unclassified_boundary_events+unc;
@@ -1410,11 +1514,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             end
             sampled{index}=hit;
         end
-        if discard_parsed_rays
-            assert_ray_end(handle,file);
-            clear cleanup
-            discard_ray_file(file);
-        end
+        if discard_parsed_rays && ~compact, discard_ray_file(file); end
     end
 
     function [aux_rays,file]=shoot_aux_rays(angles,tag)
@@ -1423,19 +1523,17 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         stem=sprintf('%s_%s_%02d',name,tag,aux_call_counter);
         file=fullfile(folder,[stem '.ray']);
         assert(~isfile(file) && ~isfile([stem '.prt']),'sonar:OutputExists','不能复用旧射线文件：%s',file);
-        report=launch_rays(stem,angles);
-        trajectory_limit=contains(report,'Insufficient storage for ray trajectory','IgnoreCase',true);
+        [aux_rays,trajectory_limit]=trace_fan(stem,angles);
         if trajectory_limit
             diagnostics.trajectory_limit=true;
         end
-        aux_rays=read_ray_file_all(file);
         assert(numel(aux_rays)==numel(angles),'sonar:BoundaryRayRead','局部补射线数与请求不一致。');
         for index=1:numel(angles)
             assert(abs(aux_rays(index).alpha-angles(index))<1e-9, ...
                 'sonar:BoundaryRayRead','局部补射线角度与请求不一致。');
             accumulate_ray_meta(aux_rays(index));
         end
-        if discard_parsed_rays && ~trajectory_limit
+        if discard_parsed_rays && ~trajectory_limit && ~compact
             discard_ray_file(file);
         end
     end
@@ -1702,7 +1800,7 @@ function n=read_header(fid,frequency)
     n=fan(1);
 end
 
-function [hits,unclassified,exit_info]=trace_hits(coordinates,reported,terrain,slope,plane,corners,ssp,bottom,tolerance,amp_cutoff,zbox,rbox)
+function [hits,unclassified,exit_info]=trace_hits(coordinates,reported,terrain,slope,plane,corners,ssp,bottom,tolerance,amp_cutoff,zbox,rbox,speed_at)
     % 每行依次为距离、时延、弧长、入射方向两分量、先前反射功率、界面、
     % 物理平面、先前海面/海底次数、本段垂向/水平转向次数。
     d=diff(coordinates,1,1);
@@ -1717,7 +1815,7 @@ function [hits,unclassified,exit_info]=trace_hits(coordinates,reported,terrain,s
     exit_kind='none';
 
     depth=max(ssp(1,1),min(ssp(1,end),coordinates(:,2)));
-    c=interp1(ssp(1,:),ssp(2,:),depth,'linear');
+    c=speed_at(depth);
     change=diff(c);
     inv_speed=2./(c(1:end-1)+c(2:end));
     different=abs(change)>1e-8;
@@ -1755,8 +1853,9 @@ function [hits,unclassified,exit_info]=trace_hits(coordinates,reported,terrain,s
     previous_power=1;
     previous_event=1;
     for point=events.'
-        incoming=find(~duplicate(1:point-1),1,'last');
-        if isempty(incoming)
+        % events contains only the first duplicate of each consecutive run.
+        incoming=point-1;
+        if incoming<1
             continue
         end
         r=coordinates(point,1);

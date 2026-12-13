@@ -62,6 +62,7 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
         'arrivals_files',{{}},'ray_files',{{}},'task_owned_ray_files',{{}}, ...
         'ray_files_cleaned',false);
 
+    peak_batch_bytes=0;
     roughness=option_value(opt,'ReverberationBottomRoughness',0.2);
     receive_depth=option_value(ship,'receive_depth_m',ship.depth_m);
     if isempty(receive_depth), receive_depth=ship.depth_m; end
@@ -129,6 +130,7 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
             if isfield(ship,'bellhop_executable'), executable=ship.bellhop_executable; end
             ship.bellhop_executable=project_bellhop_executable(executable);
             [chosen,quality,files]=mono_select_boundary_sampling(beam,settings,env_depth,@trace_pair);
+            quality.peak_batch_bytes=peak_batch_bytes;
             quality.model_revision='physical_boundary_paths_v2';
             if ~quality.accepted
                 unresolved_action=option_value(opt,'BoundaryUnresolvedAction','error');
@@ -136,7 +138,7 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
                     warning('sonar:BoundarySamplingUnresolved', ...
                         '方位 %.6g° 的混响界面路径未通过抽样检查（BoundaryUnresolvedAction=''warn''，返回诊断曲线）。',bearing);
                 else
-                    reject_sampling(base,bearing,ranges,time_s,quality,files);
+                    reject_sampling(base,bearing,ranges,time_s,quality,files,opt);
                 end
             end
             counts=chosen.counts;
@@ -149,14 +151,16 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
             radial.path_quality=quality;
             keep_rays=option_value(opt,'ReverberationKeepIntermediateRays',true);
             defer_cleanup=option_value(opt,'ReverberationDeferCleanup',false);
-            if quality.accepted && ~keep_rays && ~defer_cleanup
-                cleanup_task_ray_files(files);
+            if ~keep_rays && ~defer_cleanup
+                % Managed batches have already released the exact files they
+                % owned, including on the warning path. Do not delete twice.
                 radial.ray_files_cleaned=true;
             end
         end
     end
 
     assert(all(isfinite(power),'all'),'sonar:InvalidScattering','累积混响功率超出数值范围。');
+    radial.peak_batch_bytes=peak_batch_bytes;
     radial.surface_relative_db=10*log10(power(1,:));
     radial.bottom_relative_db=10*log10(power(2,:));
     radial.arrivals_count=counts;
@@ -193,6 +197,7 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
                 ranges,trace_settings,bottom,fan,ship.bellhop_executable);
             ray_files=[ray_files,rcv.all_ray_files];
         end
+        peak_batch_bytes=max([peak_batch_bytes,src.peak_batch_bytes,rcv.peak_batch_bytes]);
         src_complete=src.branch_completeness.complete;
         rcv_complete=rcv.branch_completeness.complete;
         src=mono_boundary_pair_windows(src,b,time_s(end),rcv_complete);
@@ -230,7 +235,8 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
                 d=depth_indices(cell_index,boundary);
                 transmit=a(cell_index,d);
                 receive=b(cell_index,d);
-                if transmit.Narr==0 || receive.Narr==0, continue; end
+                if ~enabled(boundary) || transmit.Narr==0 || receive.Narr==0, continue; end
+                if min(real(transmit.delay))+min(real(receive.delay))>=time_s(end), continue; end
                 [delay,weights]=pair_power(transmit,receive,boundary==1,slope(cell_index), ...
                     bottom_speed(cell_index),area(boundary,cell_index),bottom,roughness,ship,opt,tx,rx,bearing);
                 if isempty(delay), continue; end
@@ -276,26 +282,6 @@ function min_d=min_arrival_delays(arr,depth_indices)
     end
 end
 
-function cleanup_task_ray_files(ray_files)
-    if isempty(ray_files), return; end
-    exts={'.ray','.env','.bty','.prt','.sbp'};
-    seen=containers.Map('KeyType','char','ValueType','logical');
-    for k=1:numel(ray_files)
-        rf=char(ray_files{k});
-        if isempty(rf), continue; end
-        [fld,stm]=fileparts(rf);
-        stem=fullfile(fld,stm);
-        if isKey(seen,stem), continue; end
-        seen(stem)=true;
-        for e=1:numel(exts)
-            f=[stem exts{e}];
-            if isfile(f)
-                try delete(f); catch, end
-            end
-        end
-    end
-end
-
 function value=option_value(options,name,default)
     value=default;
     if isstruct(options) && isfield(options,name) && ~isempty(options.(name))
@@ -303,12 +289,41 @@ function value=option_value(options,name,default)
     end
 end
 
-function reject_sampling(base,bearing_deg,range_km,time_s,quality,ray_files)
+function reject_sampling(base,bearing_deg,range_km,time_s,quality,ray_files,opt)
     [folder,stem]=fileparts(base);
     if isempty(folder), folder=pwd; end
     [~,attribute]=fileattrib(folder);
     quality_file=fullfile(attribute.Name,[stem '_boundary_quality.mat']);
-    save(quality_file,'quality','ray_files','bearing_deg','range_km','time_s');
+    compact=~option_value(opt,'ReverberationKeepIntermediateRays',true) && ...
+        ~option_value(opt,'ReverberationDeferCleanup',false);
+    write_file=true;
+    if compact
+        % whos estimates the uncompressed payload. Keep extra headroom for MAT metadata.
+        root=java.io.File(attribute.Name);
+        available=double(root.getUsableSpace())/2^20-option_value(opt,'ReverberationDiskReserveMiB',2048);
+        limit=option_value(opt,'ReverberationDiagnosticLimitMiB',32);
+        validateattributes(limit,{'numeric'},{'scalar','real','positive','finite'});
+        payload=whos('quality','ray_files','range_km','time_s');
+        if sum([payload.bytes])/2^20>min(limit,available-1)
+            keys={'method','model_revision','accepted','relative_tolerance','db_tolerance', ...
+                'final_beam_count','final_ray_step_m','history','peak_batch_bytes'};
+            quality=rmfield(quality,setdiff(fieldnames(quality),keys));
+            quality.history=rmfield(quality.history,{'density_budget','shift_budget','step_budget'});
+            quality.diagnostic_detail_omitted=true;
+            ray_files={}; range_km=[]; time_s=[];
+            payload=whos('quality');
+            write_file=sum([payload.bytes])/2^20<=available-1;
+        end
+    end
+    if write_file
+        try
+            save(quality_file,'quality','ray_files','bearing_deg','range_km','time_s');
+        catch ex
+            quality_file=['未保存，' ex.message];
+        end
+    else
+        quality_file='剩余空间不足，未保存';
+    end
     last=quality.history(end);
     error('sonar:BoundarySamplingUnresolved', ...
         ['方位 %.6g° 的混响界面路径未通过抽样检查。射线数 %d，角加密变化 %.3g (%.3g dB)、' ...

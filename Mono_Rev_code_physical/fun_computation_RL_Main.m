@@ -114,6 +114,14 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
     [truncation_onset,time_limit]=deal(Inf(1,nb));
     spatial_converged=false(1,nb);
     [gate_error,time_error]=deal(NaN(1,nb));
+    % One run, fixed ship, time grid and options. No disk cache and no
+    % reuse across directional beams or requests for per-bearing raw files.
+    reuse=isfield(opt,'ReverberationReuseProfiles') && opt.ReverberationReuseProfiles && ...
+        isempty(cfg.transmit_pattern_file) && isempty(cfg.receive_pattern_file) && ...
+        isfield(opt,'ReverberationKeepIntermediateRays') && ~opt.ReverberationKeepIntermediateRays && ...
+        ~(isfield(opt,'ReverberationDeferCleanup') && opt.ReverberationDeferCleanup);
+    previous=0;
+    reused_from=zeros(1,nb);
     for k=1:nb
         profile=profiles{k};
         validateattributes(profile,{'numeric'},{'real','finite','2d','ncols',2});
@@ -141,15 +149,27 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         local_opt=opt;
         local_opt.ReverberationRangeStepKm=cfg.range_step_km;
         local_opt.ReverberationMapAverage=map_average;
-        [radial,spatial_converged(k),gate_error(k),time_error(k)]=sonar_reverberation_spatial_scan( ...
-            stem,bty,outer,ssp,env_depth,ship,local_opt,tx,rx,bearings(k),t,gate_unique, ...
-            min(ssp(2,:)),opt.ReverberationSpatialNoiseFloorRelativeDb,@fun_computation_RL_TimeAngle_ForMon2);
+        if reuse && previous>0 && isequal(bty,last_bty) && isequal(ssp,last_ssp) && outer==last_outer
+            radial=radials{previous};
+            spatial_converged(k)=spatial_converged(previous);
+            gate_error(k)=gate_error(previous);
+            time_error(k)=time_error(previous);
+            reused_from(k)=previous;
+        else
+            [radial,spatial_converged(k),gate_error(k),time_error(k)]=sonar_reverberation_spatial_scan( ...
+                stem,bty,outer,ssp,env_depth,ship,local_opt,tx,rx,bearings(k),t,gate_unique, ...
+                min(ssp(2,:)),opt.ReverberationSpatialNoiseFloorRelativeDb,@fun_computation_RL_TimeAngle_ForMon2);
+            if reuse && radial.path_quality.accepted
+                previous=k;
+                last_bty=bty; last_ssp=ssp; last_outer=outer;
+            end
+        end
         radial.domain_complete=domain_complete(k);
         radial.domain_status=domain_status{k};
         radial.scattering_extent_km=outer;
         radial.required_scattering_range_km=required_range_km(k);
         radial.truncation_onset_s=truncation_onset(k);
-        if ~isempty(map_average)
+        if ~isempty(map_average) && reused_from(k)==0
             % 内核环带按整圆面积计算，地图保留各扇区对总曲线的贡献。
             radial.surface_cell_power=radial.surface_cell_power/nb;
             radial.bottom_cell_power=radial.bottom_cell_power/nb;
@@ -174,6 +194,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
     result.bottom_relative_db=sum_levels_db(bottom,1)-10*log10(nb);
     result.total_relative_db=sum_levels_db([result.surface_relative_db;result.bottom_relative_db],1);
     result.model_revision='physical_boundary_paths_v2';
+    result.reused_from_bearing_index=reused_from;
     gate_end=gate_starts+opt.PulseDurationS;
     target_complete=within_support(gate_end,min(time_limit));
     result.target_gate_start_s=gate_starts;

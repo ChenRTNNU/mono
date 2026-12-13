@@ -71,6 +71,9 @@ function [chosen,converged,gate_err_db,time_err_db]=sonar_reverberation_spatial_
         next_opt.ReverberationRangeEdgesKm=next_edges;
         curr=calculate_radial(sprintf('%s_s%d',base_stem,slevel),rev_bty,next_ranges, ...
             rev_ssp,rev_env_depth,ship,next_opt,tx,rx,bearing,t);
+        if isfield(curr,'peak_batch_bytes')
+            curr.peak_batch_bytes=max(curr.peak_batch_bytes,prev.peak_batch_bytes);
+        end
         all_ray_files=[all_ray_files,curr.ray_files]; %#ok<AGROW>
 
         [gate_err_db,time_err_db,component_err]=radial_spatial_diff_db(prev,curr,t,opt,noise_floor_rel_db,gate_times_unique);

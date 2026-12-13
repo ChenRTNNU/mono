@@ -231,6 +231,13 @@ function [cfg,env] = prepare(settings,env)
     for name = fieldnames(settings.options).'
         cfg.options.(name{1}) = settings.options.(name{1});
     end
+    % App defaults also cover settings restored from older snapshots.
+    if ~isfield(settings.options,'ReverberationKeepIntermediateRays')
+        cfg.options.ReverberationKeepIntermediateRays=false;
+    end
+    if ~isfield(settings.options,'ReverberationReuseProfiles')
+        cfg.options.ReverberationReuseProfiles=true;
+    end
     cfg.options.BottomSoundSpeedMps = env.bottom.speed;
     cfg.options.BottomDensityGcm3 = env.bottom.rho;
     cfg.options.BottomAttenuationDbPerWavelength = env.bottom.atten;
