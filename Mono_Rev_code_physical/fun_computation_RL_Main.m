@@ -1,8 +1,10 @@
-function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
+function result = fun_computation_RL_Main(cfg, output_dir, progress_callback, poll_callback)
 %FUN_COMPUTATION_RL_MAIN 逐方位计算同址收发的海面和海底平均混响。
 %   cfg 见 reverberation_param。每个方位代表等角宽扇区。
 %   cfg.map_window_s 可选，按曲线时间格保留逐扇区环带的平均线性功率。
-%   progress_callback(completed,count) 可选，在每个方位完成后调用。
+%   cfg.bearing_workers 为快速、平衡模式的并发上限。默认 1。
+%   progress_callback(completed,count) 按已完成方位数报告，poll_callback(message) 仅在客户端执行。
+    if nargin<4, poll_callback=[]; end
     if nargin<3, progress_callback=[]; end
     if nargin<1 || isempty(cfg), cfg=reverberation_param(); end
     opt=cfg.options;
@@ -81,6 +83,12 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
     validateattributes(cfg.azimuth_deg,{'numeric'},{'real','finite','vector','nonempty','>=',0,'<',360});
     bearings=cfg.azimuth_deg(:).';
     nb=numel(bearings);
+    workers=1;
+    if isfield(cfg,'bearing_workers'), workers=cfg.bearing_workers; end
+    validateattributes(workers,{'numeric'},{'real','finite','scalar','positive','integer'});
+    budget=512;
+    if isfield(cfg,'parallel_budget_mib'), budget=cfg.parallel_budget_mib; end
+    validateattributes(budget,{'numeric'},{'real','finite','scalar','>=',8});
     assert(all(abs(diff([bearings bearings(1)+360])-360/nb)<1e-8), ...
         '方位须在整圆上等间隔排列，例如 0:5:355。');
     terrain=per_bearing(cfg.terrain_km_m,nb,'海底地形');
@@ -148,6 +156,15 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         ~(isfield(opt,'ReverberationDeferCleanup') && opt.ReverberationDeferCleanup);
     previous=0;
     reused_from=zeros(1,nb);
+    execution=struct('requested',workers,'workers',1,'reason','serial','batch_limit_mib',NaN);
+    compact=isfield(opt,'ReverberationKeepIntermediateRays') && ~opt.ReverberationKeepIntermediateRays && ...
+        ~(isfield(opt,'ReverberationDeferCleanup') && opt.ReverberationDeferCleanup);
+    schedule=workers>1 && fixed && compact && nb>1;
+    if workers>1 && ~schedule, execution.reason='serial_only'; end
+    jobs=cell(1,nb);
+    local_opt=opt;
+    local_opt.ReverberationRangeStepKm=cfg.range_step_km;
+    local_opt.ReverberationMapAverage=map_average;
     for k=1:nb
         profile=profiles{k};
         validateattributes(profile,{'numeric'},{'real','finite','2d','ncols',2});
@@ -160,7 +177,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         domain_complete(k)=strcmp(domain_status{k},'complete');
         if outer==0
             time_limit(k)=0; truncation_onset(k)=0;
-            if ~isempty(progress_callback), progress_callback(k,nb); end
+            if ~schedule && ~isempty(progress_callback), progress_callback(k,nb); end
             continue;
         end
         env_depth=ceil(max(bty(:,2))*100)/100;
@@ -172,27 +189,42 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         end
         if ~domain_complete(k), truncation_onset(k)=time_limit(k); end
         stem=fullfile(output_dir,sprintf('bearing_%06d',k));
-        local_opt=opt;
-        local_opt.ReverberationRangeStepKm=cfg.range_step_km;
-        local_opt.ReverberationMapAverage=map_average;
         if reuse && previous>0 && isequal(bty,last_bty) && isequal(ssp,last_ssp) && outer==last_outer
-            radial=radials{previous};
-            spatial_converged(k)=spatial_converged(previous);
-            gate_error(k)=gate_error(previous);
-            time_error(k)=time_error(previous);
             reused_from(k)=previous;
         else
-            [radial,spatial_converged(k),gate_error(k),time_error(k)]=sonar_reverberation_spatial_scan( ...
-                stem,bty,outer,ssp,env_depth,ship,local_opt,tx,rx,bearings(k),t,gate_unique, ...
-                min(ssp(2,:)),opt.ReverberationSpatialNoiseFloorRelativeDb,@fun_computation_RL_TimeAngle_ForMon2);
-            if reuse && (radial.path_quality.accepted || fixed)
+            args={stem,bty,outer,ssp,env_depth,ship,local_opt,tx,rx,bearings(k),t,gate_unique, ...
+                min(ssp(2,:)),opt.ReverberationSpatialNoiseFloorRelativeDb};
+            if schedule
+                jobs{k}=args;
+            else
+                [radials{k},spatial_converged(k),gate_error(k),time_error(k)]=mono_solve_bearing(args);
+            end
+            if reuse && (fixed || radials{k}.path_quality.accepted)
                 previous=k;
                 last_bty=bty; last_ssp=ssp; last_outer=outer;
             end
         end
+        if ~schedule && ~isempty(progress_callback), progress_callback(k,nb); end
+    end
+    if schedule
+        [radials,spatial_converged,gate_error,time_error,execution]=mono_parallel_bearings( ...
+            jobs,reused_from,workers,budget,progress_callback,poll_callback);
+        clear jobs
+    end
+    % 按原方位顺序汇总，不按进程完成的先后顺序累加功率。
+    for k=1:nb
+        if radial_extent_km(k)==0, continue; end
+        source=reused_from(k);
+        if source>0
+            radials{k}=radials{source};
+            spatial_converged(k)=spatial_converged(source);
+            gate_error(k)=gate_error(source);
+            time_error(k)=time_error(source);
+        end
+        radial=radials{k};
         radial.domain_complete=domain_complete(k);
         radial.domain_status=domain_status{k};
-        radial.scattering_extent_km=outer;
+        radial.scattering_extent_km=radial_extent_km(k);
         radial.required_scattering_range_km=required_range_km(k);
         radial.truncation_onset_s=truncation_onset(k);
         if ~isempty(map_average) && reused_from(k)==0
@@ -207,7 +239,6 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
             surface_gate(k,:)=radial.surface_target_gate_relative_power;
             bottom_gate(k,:)=radial.bottom_target_gate_relative_power;
         end
-        if ~isempty(progress_callback), progress_callback(k,nb); end
     end
 
     result=struct('time_s',t,'azimuth_deg',bearings,'output_dir',output_dir, ...
@@ -225,6 +256,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         result.boundary_sampling_checked=false;
     end
     result.reused_from_bearing_index=reused_from;
+    result.execution=execution;
     gate_end=gate_starts+opt.PulseDurationS;
     target_complete=within_support(gate_end,min(time_limit));
     result.target_gate_start_s=gate_starts;

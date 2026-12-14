@@ -55,6 +55,8 @@ classdef MonoReverbMapApp < handle
             if nargin < 1, settings = mono_reverb_map_environment('defaults'); end
             if nargin < 2, visible = 'on'; end
             if ~isfield(settings,'computation_mode'), settings.computation_mode='quick'; end
+            if ~isfield(settings,'bearing_workers'), settings.bearing_workers=1; end
+            if ~isfield(settings,'parallel_budget_mib'), settings.parallel_budget_mib=512; end
             app.Settings = settings;
             app.Theme = mono_reverb_map_theme(app.ThemeMode);
             app.build();
@@ -144,7 +146,8 @@ classdef MonoReverbMapApp < handle
                 restoreDirectory = onCleanup(@() cd(originalDirectory));
                 cd(fullfile(root, 'Mono_Rev_code_physical'));
                 result = fun_computation_RL_Main(cfg, tempname(outputRoot), ...
-                    @(completed, count) app.progress(completed, count));
+                    @(completed, count) app.progress(completed, count), ...
+                    @(message) app.pollWorkers(message));
             catch err
                 if strcmp(err.identifier, 'mono:AppCancelled')
                     app.setStatus('本次计算已取消');
@@ -173,7 +176,7 @@ classdef MonoReverbMapApp < handle
             app.Readout = [];
             app.redrawResults(true);
             quality = mono_reverb_map_quality(result);
-            app.setStatus(['计算完成  |  ' quality.label]);
+            app.setStatus(sprintf('计算完成 · %d 个进程  |  %s',result.execution.workers,quality.label));
         end
 
         function selectWindow(app, startTime, endTime)
@@ -260,6 +263,8 @@ classdef MonoReverbMapApp < handle
             app.ThemeMode = validatestring(s.theme, {'dark','light'});
             % 旧结果保持原有验收信息，默认值只用于下一次重算。
             if ~isfield(s.settings,'computation_mode'), s.settings.computation_mode='quick'; end
+            if ~isfield(s.settings,'bearing_workers'), s.settings.bearing_workers=1; end
+            if ~isfield(s.settings,'parallel_budget_mib'), s.settings.parallel_budget_mib=512; end
             app.Settings = s.settings;
             app.ResultSettings = s.settings;
             app.Environment = s.environment;
@@ -388,7 +393,7 @@ classdef MonoReverbMapApp < handle
             app.RunButton.FontWeight = 'bold';
             app.RunButton.UserData = struct('ThemeRole','primary');
             app.CancelButton = uibutton(footer, 'Text','取消计算', 'Enable','off', ...
-                'Tooltip','当前方位结束后停止', 'ButtonPushedFcn',@(~,~) app.cancel());
+                'Tooltip','并行时取消本次任务，串行时在当前方位结束后停止', 'ButtonPushedFcn',@(~,~) app.cancel());
         end
 
         function buildScene(app, parent)
@@ -443,7 +448,7 @@ classdef MonoReverbMapApp < handle
         end
 
         function buildPrecision(app, parent)
-            g = app.sidebarGrid(parent, [24 repmat(28,1,8) 96]);
+            g = app.sidebarGrid(parent, [24 repmat(28,1,10) 110]);
             app.heading(g, 1, '径向与接收时段');
             app.dropdown(g, 2, '计算模式', 'computation_mode', ...
                 {'快速预览 · 721 条','平衡计算 · 1441 条'}, {'quick','balanced'}, @() app.editInputs());
@@ -455,10 +460,17 @@ classdef MonoReverbMapApp < handle
             for k = 1:numel(names)
                 app.number(g, k+2, titles{k}, names{k}, [eps Inf], @() app.editInputs());
             end
-            note = uilabel(g, 'Text',['快速预览不补射。平衡计算保留补射，距离环二分，积分步长减半。两者均不做多轮收敛比较。' ...
+            app.number(g,10,'并行进程数上限','bearing_workers',[1 Inf],@() app.editExecution());
+            app.Inputs.bearing_workers.Tag='BearingWorkers';
+            app.Inputs.bearing_workers.RoundFractionalValues='on';
+            app.Inputs.bearing_workers.Tooltip='1 为串行。多进程需 Parallel Computing Toolbox，共享临时文件预算。';
+            app.number(g,11,'并行总预算 / MiB','parallel_budget_mib',[8 Inf],@() app.editExecution());
+            app.Inputs.parallel_budget_mib.Tag='ParallelBudgetMiB';
+            app.Inputs.parallel_budget_mib.Tooltip='所有并行方位共享的 Bellhop 临时文件预算。单进程默认最多 320 MiB。';
+            note = uilabel(g, 'Text',['1 为串行，多进程建议从 2 开始。快速预览不补射。平衡计算保留补射，距离环二分，积分步长减半。两者均不做多轮收敛比较。' ...
                 '等声速平底使用镜像解。散射半径会随总时长扩展。'], ...
                 'WordWrap','on','UserData',struct('ThemeRole','muted'));
-            note.Layout.Row = 10; note.Layout.Column = [1 2];
+            note.Layout.Row = 12; note.Layout.Column = [1 2];
         end
 
         function buildPaths(app, parent)
@@ -512,7 +524,7 @@ classdef MonoReverbMapApp < handle
             app.syncBounds();
             keys = {'longitude','latitude','mode','tx_depth_m','rx_depth_m','woa_period', ...
                 'ssp_file','maximum_range_km','bearing_count','range_step_km','duration_s', ...
-                'display_window_s','gebco_file','database_root','bellhop_executable'};
+                'display_window_s','bearing_workers','parallel_budget_mib','gebco_file','database_root','bellhop_executable'};
             for k = 1:numel(keys)
                 app.Inputs.(keys{k}).Value = s.(keys{k});
             end
@@ -543,10 +555,16 @@ classdef MonoReverbMapApp < handle
             end
         end
 
+        function editExecution(app)
+            % 调度与磁盘预算不改变已有功率结果，也不重载环境。
+            app.Settings.bearing_workers=app.Inputs.bearing_workers.Value;
+            app.Settings.parallel_budget_mib=app.Inputs.parallel_budget_mib.Value;
+        end
+
         function editInputs(app)
             s = app.Settings;
             keys = {'tx_depth_m','rx_depth_m','woa_period','ssp_file','maximum_range_km', ...
-                'bearing_count','range_step_km','duration_s','display_window_s','gebco_file', ...
+                'bearing_count','bearing_workers','range_step_km','duration_s','display_window_s','gebco_file', ...
                 'database_root','bellhop_executable'};
             for k = 1:numel(keys)
                 s.(keys{k}) = app.Inputs.(keys{k}).Value;
@@ -583,6 +601,8 @@ classdef MonoReverbMapApp < handle
             previous = app.Settings;
             s = mono_reverb_map_environment('defaults', selected);
             s.computation_mode = previous.computation_mode;
+            s.bearing_workers = previous.bearing_workers;
+            s.parallel_budget_mib = previous.parallel_budget_mib;
             paths = {'gebco_file','database_root','bellhop_executable'};
             for k = 1:numel(paths), s.(paths{k}) = previous.(paths{k}); end
             try
@@ -605,7 +625,8 @@ classdef MonoReverbMapApp < handle
             app.Environment = [];
             app.Readout = [];
             if ~isempty(app.ResultSettings)
-                app.Stale = ~isequaln(rmfield(app.Settings,'bounds_deg'), rmfield(app.ResultSettings,'bounds_deg'));
+                ignored={'bounds_deg','bearing_workers','parallel_budget_mib'};
+                app.Stale = ~isequaln(rmfield(app.Settings,ignored), rmfield(app.ResultSettings,ignored));
                 if ~app.Stale
                     app.Environment = app.ResultEnvironment;
                 end
@@ -870,10 +891,16 @@ classdef MonoReverbMapApp < handle
             if app.CancelRequested, error('mono:AppCancelled', '计算已取消。'); end
         end
 
+        function pollWorkers(app,message)
+            if ~isempty(message), app.setStatus(message); end
+            drawnow;
+            if app.CancelRequested, error('mono:AppCancelled','计算已取消。'); end
+        end
+
         function cancel(app)
             app.CancelRequested = true;
             app.CancelButton.Enable = 'off';
-            app.setStatus('当前方位完成后停止');
+            app.setStatus('正在停止本次计算并释放临时文件');
         end
 
         function closeApp(app)

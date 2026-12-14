@@ -88,19 +88,23 @@ function validate_map_sync(output_root)
     s.options.ReverberationSurfaceMuDb = -Inf;
     app = mono_reverb_map_app(s,'off');
     cleanup = onCleanup(@()delete(app));
-    % A foreign current folder must not select the identically named old core.
-    cd(fullfile(root,'Mono_Rev_code_revised'));
-    relative_output = output_root;
-    test_directory = fileparts(mfilename('fullpath'));
-    if strcmpi(fileparts(output_root),test_directory)
-        [~,output_name] = fileparts(output_root);
-        relative_output = fullfile('..','validation','map_sync_physical_20261212',output_name);
-    end
+    % 临时同名入口若被选中即报错，无需保留已弃用的计算核心。
+    shadow=tempname(output_root);
+    mkdir(shadow);
+    stub=fullfile(shadow,'fun_computation_RL_Main.m');
+    fid=fopen(stub,'wt');assert(fid>=0);
+    fprintf(fid,'function r=fun_computation_RL_Main(varargin)\nerror(''test:WrongKernel'',''Wrong kernel'');\nend\n');
+    fclose(fid);
+    removeStub=onCleanup(@()delete(stub));
+    cd(shadow);
+    relative_output = '..';
     beforepath = path; beforedir = pwd;
     app.run(relative_output);
     assert(strcmp(path,beforepath) && strcmp(pwd,beforedir));
     assert(startsWith(app.Result.output_dir,output_root));
     cd(root);
+    clear removeStub
+    rmdir(shadow);
     r = app.Result;
     assert(isempty(r.target_gate_start_s));
     assert(r.spatial_convergence.checked && r.spatial_convergence.converged);
