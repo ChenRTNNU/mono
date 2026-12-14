@@ -32,6 +32,13 @@ function [chosen,converged,gate_err_db,time_err_db]=sonar_reverberation_spatial_
         grid_info.cell_count=numel(ranges_km);
         grid_info.actual_max_width_km=max(diff(edges_km));
     end
+    if isfield(opt,'ReverberationMode') && strcmp(opt.ReverberationMode,'balanced')
+        if 2*numel(ranges_km)>25000
+            error('mono:BalancedGridLimit','平衡计算二分后超过 25000 个距离环，请缩短计算范围或时窗。');
+        end
+        edges_km=bisect_edges(edges_km);
+        ranges_km=0.5*(edges_km(1:end-1)+edges_km(2:end));
+    end
     rev_opt=opt;
     rev_opt.ReverberationRangeEdgesKm=edges_km;
     rev_opt.ReverberationScatteringExtentKm=scat_ext;
@@ -39,6 +46,8 @@ function [chosen,converged,gate_err_db,time_err_db]=sonar_reverberation_spatial_
 
     if ~opt.ReverberationAdaptiveRangeGrid || opt.ReverberationMaxSpatialRefinements==0
         chosen=calculate_radial(base_stem,rev_bty,ranges_km,rev_ssp,rev_env_depth,ship,rev_opt,tx,rx,bearing,t);
+        grid_info.final_cell_count=numel(ranges_km);
+        grid_info.final_max_width_km=max(diff(edges_km));
         chosen.spatial_grid_info=grid_info;
         chosen.spatial_convergence=convergence_state(false,false,NaN,NaN,NaN(1,3),opt,gate_times_unique);
         converged=false; gate_err_db=NaN; time_err_db=NaN;
@@ -62,10 +71,7 @@ function [chosen,converged,gate_err_db,time_err_db]=sonar_reverberation_spatial_
         if 2*(numel(prev_edges)-1)>max_cells_budget
             break;
         end
-        mids=0.5*(prev_edges(1:end-1)+prev_edges(2:end));
-        next_edges=zeros(1,2*numel(prev_edges)-1);
-        next_edges(1:2:end)=prev_edges;
-        next_edges(2:2:end)=mids;
+        next_edges=bisect_edges(prev_edges);
         next_ranges=0.5*(next_edges(1:end-1)+next_edges(2:end));
         next_opt=rev_opt;
         next_opt.ReverberationRangeEdgesKm=next_edges;
@@ -224,6 +230,12 @@ function err=local_db_error(a,b,noise_floor_rel_db)
     la=sum_levels_db([a,repmat(floor_db,size(a))],2);
     lb=sum_levels_db([b,repmat(floor_db,size(b))],2);
     err=max(abs(la-lb));
+end
+
+function refined=bisect_edges(edges)
+    refined=zeros(1,2*numel(edges)-1);
+    refined(1:2:end)=edges;
+    refined(2:2:end)=0.5*(edges(1:end-1)+edges(2:end));
 end
 
 function state=convergence_state(checked,passed,gate_err,time_err,component_err,opt,gates)

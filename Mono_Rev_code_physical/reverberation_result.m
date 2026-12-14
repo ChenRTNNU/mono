@@ -25,11 +25,7 @@ function result = reverberation_result(varargin)
     end
     xlabel(layout,'发射后时间 (s)'); ylabel(layout,'单位源相对混响级 (dB)');
     heading=sprintf('%g Hz 单基地边界混响',result.params.options.CenterFrequencyHz);
-    if ~result.boundary_sampling_passed, heading=[heading '（抽样检查未通过）']; end
-    if ~result.domain_complete || any(~result.time_domain_complete)
-        heading=[heading '（部分时窗散射域不完整）'];
-    end
-    title(layout,heading);
+    title(layout,[heading mono_reverberation_status_text(result)]);
     exportgraphics(fig,fullfile(out,'reverberation_result.png'),'Resolution',150);
     fprintf('混响计算完成。结果目录 %s\n',out);
 end

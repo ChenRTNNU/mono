@@ -150,15 +150,7 @@ function fig = draw_curves(t,data,result,platform,visibility)
         bearing='全方位汇总';
     end
     heading=sprintf('平台 %d | %g Hz | %s',platform,result.params.options.CenterFrequencyHz,bearing);
-    if isfield(result,'boundary_sampling_passed') && ~result.boundary_sampling_passed
-        heading=[heading '（抽样检查未通过）'];
-    end
-    domain_incomplete=isfield(result,'domain_complete') && ~all(result.domain_complete(:));
-    time_incomplete=isfield(result,'time_domain_complete') && ~all(result.time_domain_complete(:));
-    if domain_incomplete || time_incomplete
-        heading=[heading '（部分时窗散射域不完整）'];
-    end
-    title(ax,heading);
+    title(ax,[heading mono_reverberation_status_text(result)]);
     legend(ax,[surface,bottom,total],{'海面混响','海底混响','总混响'},'Location','best');
     xlim(ax,[0,t(end)]);
 end

@@ -5,6 +5,7 @@ function varargout = mono_reverb_map_environment(action, varargin)
 %   DEPTH = mono_reverb_map_environment('depth', S) 单独查询声源水深。
 %   ENV = mono_reverb_map_environment('preview', S) 查询声源处的水深、声速和底质。
 %   [CFG, ENV] = mono_reverb_map_environment('prepare', S, ENV) 提取整圆计算剖面。
+%   S.computation_mode 可取 'quick' 或 'balanced'。旧脚本不指定时沿用原内核配置。
 %   [TERRAIN, EXTENT, STATUS] = mono_reverb_map_environment('terrain', S, BEARINGS, RADIUS)
 %   只提取指定大圆方向的地形，用于独立剖面核验；RADIUS 单位 km。
     switch action
@@ -42,19 +43,20 @@ function settings = defaults(mode)
     root = fileparts(mfilename('fullpath'));
     parent = fileparts(root);
     core = core_defaults();
-    settings = struct('mode',mode,'bounds_deg',[122.52 123.08 30.65 31.15], ...
-        'longitude',122.80,'latitude',30.90,'maximum_range_km',20,'range_step_km',0.10, ...
-        'bearing_count',24,'duration_s',32,'tx_depth_m',15,'rx_depth_m',15, ...
+    lon = 112;
+    lat = 15;
+    settings = struct('mode',mode,'bounds_deg',[lon-0.28 lon+0.28 lat-0.25 lat+0.25], ...
+        'longitude',lon,'latitude',lat,'maximum_range_km',20,'range_step_km',0.10, ...
+        'bearing_count',24,'duration_s',32,'tx_depth_m',100,'rx_depth_m',15, ...
         'display_window_s',0.5,'woa_period',0,'ssp_file','','bottom_override',[], ...
-        'flat_depth_m',180,'flat_speed_mps',1500,'options',core.options, ...
+        'flat_depth_m',1500,'flat_speed_mps',1500,'options',core.options, ...
         'database_root',root,'gebco_file',fullfile(root,'GEBCO','GEBCO_2022.nc'), ...
         'bellhop_executable',fullfile(parent,'windows-bin-20201102','bellhop.exe'));
     if strcmp(mode,'flat')
-        settings.bounds_deg = [122.74 122.86 30.85 30.95];
+        settings.bounds_deg = [lon-0.06 lon+0.06 lat-0.05 lat+0.05];
         settings.maximum_range_km = 4;
         settings.bearing_count = 8;
         settings.duration_s = 8;
-        settings.tx_depth_m = 100;
         settings.rx_depth_m = 100;
         settings.options.ReverberationMaxSpatialRefinements = 4;
     end
@@ -230,6 +232,25 @@ function [cfg,env] = prepare(settings,env)
     cfg.bellhop_executable = settings.bellhop_executable;
     for name = fieldnames(settings.options).'
         cfg.options.(name{1}) = settings.options.(name{1});
+    end
+    if isfield(settings,'computation_mode')
+        mode = char(string(settings.computation_mode));
+        assert(ismember(mode,{'quick','balanced'}),'mono:InvalidMode','请选择快速预览或平衡计算。');
+        % 等声速平底演示沿用镜像解与原空间收敛检查，无 Bellhop 射线扇。
+        if ~strcmp(settings.mode,'flat') || strlength(string(settings.ssp_file))>0
+            cfg.options.ReverberationMode=mode;
+            % 仅地图的平衡模式默认缩减局部补射。可用 false 复核原方案。
+            if strcmp(mode,'balanced') && ~isfield(settings.options,'ReverberationReduceRefinement')
+                cfg.options.ReverberationReduceRefinement=true;
+            end
+            % 只限制保留的诊断示例，求根、路径累加和异常计数仍覆盖全部单元。
+            if ~isfield(settings.options,'ReverberationDetailLimitPerKind')
+                cfg.options.ReverberationDetailLimitPerKind=16;
+            end
+            if ~isfield(settings.options,'ReverberationBatchLimitMiB')
+                cfg.options.ReverberationBatchLimitMiB=320;
+            end
+        end
     end
     % App defaults also cover settings restored from older snapshots.
     if ~isfield(settings.options,'ReverberationKeepIntermediateRays')

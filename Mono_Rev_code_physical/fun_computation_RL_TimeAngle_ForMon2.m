@@ -132,7 +132,7 @@ function radial=fun_computation_RL_TimeAngle_ForMon2(base,bty,range_km,ssp,env_d
             [chosen,quality,files]=mono_select_boundary_sampling(beam,settings,env_depth,@trace_pair);
             quality.peak_batch_bytes=peak_batch_bytes;
             quality.model_revision='physical_boundary_paths_v2';
-            if ~quality.accepted
+            if ~quality.accepted && ~isfield(settings,'ReverberationMode')
                 unresolved_action=option_value(opt,'BoundaryUnresolvedAction','error');
                 if strcmp(unresolved_action,'warn')
                     warning('sonar:BoundarySamplingUnresolved', ...

@@ -73,8 +73,7 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
             end
         end
         quality = mono_reverb_map_quality(result);
-        heading = [heading '  |  ' quality.label];
-        title(ax,heading);
+        title(ax,quality_heading(heading,quality.label));
         legend_colors = [colors.zero;colors.land;colors.water;colors.missing];
         legend_labels = {'模型零贡献','陆地','未计算水域','地形缺测'};
     else
@@ -109,6 +108,11 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
     hold(ax,'off');
 end
 
+function lines=quality_heading(heading,label)
+    lines=[heading '  |  ' label];
+    if numel(lines)>52, lines={heading;label}; end
+end
+
 function draw_curves(ax, result, window, callback, theme)
     if nargin < 4, callback = []; end
     if nargin < 5 || isempty(theme), theme = mono_reverb_map_theme('light'); end
@@ -119,11 +123,11 @@ function draw_curves(ax, result, window, callback, theme)
     title(ax,'接收点混响时间曲线');
     if ~isempty(result)
         quality = mono_reverb_map_quality(result);
-        heading = ['接收点混响时间曲线  |  ' quality.label];
+        heading = '接收点混响时间曲线';
         if isfield(result,'time_domain_complete') && ~all(result.time_domain_complete)
             heading = [heading '  |  散射域部分覆盖'];
         end
-        title(ax,heading);
+        title(ax,quality_heading(heading,quality.label));
         [~,~,time_edges] = window_data(result,window);
         level = [result.surface_relative_db(:),result.bottom_relative_db(:),result.total_relative_db(:)];
         finite_levels = level(isfinite(level));

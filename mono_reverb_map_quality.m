@@ -28,6 +28,7 @@ function quality = mono_reverb_map_quality(result)
             label = '空间收敛未检查';
         end
     end
+    radial = {};
     if isfield(result,'radials')
         radial = result.radials(~cellfun(@isempty,result.radials));
         if ~isempty(radial)
@@ -65,7 +66,38 @@ function quality = mono_reverb_map_quality(result)
     elseif isequal(csv.spatial_comparison_budget_limited,1)
         label = [label '；二分比较预算不足'];
     end
-    if isfield(result,'boundary_sampling_passed') && ~result.boundary_sampling_passed
+    if isfield(result,'computation_mode')
+        csv.computation_mode=string(result.computation_mode);
+        csv.boundary_sampling_checked=double(result.boundary_sampling_checked);
+        mode='快速预览';
+        if strcmp(result.computation_mode,'balanced'), mode='平衡计算'; end
+        label=[mode ' · 未做收敛比较'];
+        if isequal(csv.spatial_resolution_budget_limited,1), label=[label ' · 网格预算不足']; end
+        if ~isempty(radial)
+            tx=cellfun(@(r)unresolved(r,'transmit'),radial);
+            rx=cellfun(@(r)unresolved(r,'receive'),radial);
+            csv.unresolved_bearings=sum(tx>0 | rx>0);
+            csv.max_unresolved_tx=max(tx);
+            csv.max_unresolved_rx=max(rx);
+            if csv.unresolved_bearings>0
+                label=sprintf('%s · %d 方位有未解析事件',label,csv.unresolved_bearings);
+            end
+        end
+        % 只描述输出序列。末段零值可能来自采样、几何或数值下溢。
+        names={'海面','海底'};
+        components={'surface','bottom'};
+        for j=1:2
+            component=components{j};
+            last=find(isfinite(result.([component '_relative_db'])),1,'last');
+            field=[component '_last_nonzero_s'];
+            csv.(field)=NaN;
+            if isempty(last), continue; end
+            csv.(field)=result.time_s(last);
+            if result.time_s(end)-result.time_s(last)>=result.params.options.PulseDurationS
+                label=sprintf('%s · %s %.6g s 后为零',label,names{j},result.time_s(last));
+            end
+        end
+    elseif isfield(result,'boundary_sampling_passed') && ~result.boundary_sampling_passed
         label = [label '；抽样或加密未通过'];
     end
     flags = [csv.spatial_surface_time_converged,csv.spatial_bottom_time_converged,csv.spatial_total_time_converged];
@@ -80,6 +112,10 @@ function quality = mono_reverb_map_quality(result)
         csv.scattering_domain_status = string(strjoin(unique(result.domain_status_by_bearing,'stable'),';'));
     end
     quality = struct('label',label,'csv',csv);
+end
+
+function count=unresolved(r,side)
+    count=getfield_or(getfield_or(r.path_quality,side,struct()),'unresolved_count',0);
 end
 
 function limited = comparison_budget(radial,opt)

@@ -17,6 +17,32 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
     end
     opt.BoundaryUnresolvedAction=validatestring(opt.BoundaryUnresolvedAction,{'error','warn'});
     opt.WaterAbsorptionModel=validatestring(opt.WaterAbsorptionModel,{'thorp','none'});
+    fixed=isfield(opt,'ReverberationMode');
+    if fixed
+        opt.ReverberationMode=char(string(opt.ReverberationMode));
+        assert(ismember(opt.ReverberationMode,{'quick','balanced'}),'mono:InvalidMode','未知混响计算模式。');
+        balanced=strcmp(opt.ReverberationMode,'balanced');
+        opt.BeamRayCount=721+720*balanced;
+        opt.ReverberationAdaptiveRangeGrid=true;
+        % 固定网格不做跨级比较。平衡模式直接在二分后的环带求解。
+        opt.ReverberationMaxSpatialRefinements=0;
+        opt.AutoExtendNearVertical=balanced && opt.BeamMinAngleDeg<=-89 && opt.BeamMaxAngleDeg>=89;
+        opt.MaxTransitionRefinementRounds=5*balanced;
+        opt.MaxFoldRefinementRounds=4*balanced;
+        opt.EnableNonlinearBracketRefinement=balanced;
+        opt.EnableCornerRefinement=balanced;
+        if balanced && isfield(opt,'ReverberationReduceRefinement')
+            validateattributes(opt.ReverberationReduceRefinement,{'logical'},{'scalar'});
+            if opt.ReverberationReduceRefinement
+                opt.MaxTransitionRefinementRounds=2;
+                opt.MaxFoldRefinementRounds=2;
+                opt.MaxNonlinearRefinementRounds=1;
+                if ~isfield(opt,'MaxAuxRaysPerRound') || isempty(opt.MaxAuxRaysPerRound)
+                    opt.MaxAuxRaysPerRound=512;
+                end
+            end
+        end
+    end
     cfg.options=opt;
 
     positive={'real','finite','positive','scalar'};
@@ -159,7 +185,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
             [radial,spatial_converged(k),gate_error(k),time_error(k)]=sonar_reverberation_spatial_scan( ...
                 stem,bty,outer,ssp,env_depth,ship,local_opt,tx,rx,bearings(k),t,gate_unique, ...
                 min(ssp(2,:)),opt.ReverberationSpatialNoiseFloorRelativeDb,@fun_computation_RL_TimeAngle_ForMon2);
-            if reuse && radial.path_quality.accepted
+            if reuse && (radial.path_quality.accepted || fixed)
                 previous=k;
                 last_bty=bty; last_ssp=ssp; last_outer=outer;
             end
@@ -194,6 +220,10 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
     result.bottom_relative_db=sum_levels_db(bottom,1)-10*log10(nb);
     result.total_relative_db=sum_levels_db([result.surface_relative_db;result.bottom_relative_db],1);
     result.model_revision='physical_boundary_paths_v2';
+    if fixed
+        result.computation_mode=opt.ReverberationMode;
+        result.boundary_sampling_checked=false;
+    end
     result.reused_from_bearing_index=reused_from;
     gate_end=gate_starts+opt.PulseDurationS;
     target_complete=within_support(gate_end,min(time_limit));
@@ -228,7 +258,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback)
         result.spatial_convergence.(field)=~isempty(active_radials) && ...
             all(cellfun(@(r)r.spatial_convergence.(field),active_radials));
     end
-    result.boundary_sampling_passed=~isempty(active_radials) && ...
+    result.boundary_sampling_passed=~fixed && ~isempty(active_radials) && ...
         all(cellfun(@(radial)radial.path_quality.accepted,active_radials)) && ...
         (~(opt.ReverberationAdaptiveRangeGrid && opt.ReverberationMaxSpatialRefinements>0) || ...
          result.spatial_convergence.converged);

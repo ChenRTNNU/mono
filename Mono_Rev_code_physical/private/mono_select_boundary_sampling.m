@@ -15,6 +15,20 @@ function [chosen,quality,files]=mono_select_boundary_sampling(beam,opt,env_depth
 
     step=opt.RayStepM;
     if step==0, step=env_depth/10; end
+    if isfield(opt,'ReverberationMode')
+        if strcmp(opt.ReverberationMode,'balanced'), step=step/2; end
+        chosen=evaluate(beam,step,'fan0');
+        files=chosen.files;
+        % 单次采样保留覆盖与未解析事件，不能宣称角度或步长收敛。
+        quality=struct('method','bellhop_boundary_ray_tubes','mode',opt.ReverberationMode, ...
+            'checked',false,'accepted',false,'history',[],'final_beam_count',chosen.beam_count, ...
+            'final_ray_step_m',chosen.ray_step_m,'transmit',chosen.transmit,'receive',chosen.receive, ...
+            'paired_support',chosen.paired_support,'possible_support',chosen.possible_support, ...
+            'geometric_support',chosen.geometric_support,'pairable_support',chosen.pairable_support, ...
+            'window_overlap_support',chosen.window_overlap_support, ...
+            'nonzero_power_support',chosen.nonzero_power_support);
+        return;
+    end
     coarse=evaluate(beam,step,'fan0');
     files=coarse.files;
     history=cell(1,opt.BoundaryMaxRefinements);

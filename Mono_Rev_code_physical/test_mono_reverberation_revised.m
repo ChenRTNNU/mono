@@ -17,8 +17,27 @@ function test_mono_reverberation_revised(legacy_mat_file, legacy_dat_file)
     test_rough_bottom_hemisphere();
     test_flat_single_path();
     test_flat_near_boundary_sources();
+    test_plot_status();
     test_legacy_parameters(legacy_mat_file, legacy_dat_file);
     fprintf('MONO_REVERBERATION_ANALYTIC_PASS\n');
+end
+
+function test_plot_status()
+    % 旧结果没有 checked 字段，仍按原始通过标志解释。
+    r=struct('boundary_sampling_passed',true);
+    assert(isempty(mono_reverberation_status_text(r)));
+    r.boundary_sampling_passed=false;
+    assert(contains(mono_reverberation_status_text(r),'抽样检查未通过'));
+    r.boundary_sampling_checked=true;
+    assert(contains(mono_reverberation_status_text(r),'抽样检查未通过'));
+    r.boundary_sampling_checked=false;
+    r.computation_mode='quick';
+    assert(strcmp(mono_reverberation_status_text(r),'（快速模式，未做收敛检查）'));
+    r.computation_mode='balanced';
+    r.time_domain_complete=[true false];
+    assert(strcmp(mono_reverberation_status_text(r), ...
+        '（平衡模式，未做收敛检查）（部分时窗散射域不完整）'));
+    fprintf('PLOT_SAMPLING_STATUS_PASS\n');
 end
 
 function test_rectangular_pulse()

@@ -54,6 +54,7 @@ classdef MonoReverbMapApp < handle
         function app = MonoReverbMapApp(settings, visible)
             if nargin < 1, settings = mono_reverb_map_environment('defaults'); end
             if nargin < 2, visible = 'on'; end
+            if ~isfield(settings,'computation_mode'), settings.computation_mode='quick'; end
             app.Settings = settings;
             app.Theme = mono_reverb_map_theme(app.ThemeMode);
             app.build();
@@ -218,7 +219,25 @@ classdef MonoReverbMapApp < handle
                 'scales', app.Scales, 'window_indices', app.WindowIndices, ...
                 'layer', app.Layer, 'theme', app.ThemeMode, 'readout', app.Readout, ...
                 'viewport', app.viewport());
-            save(filename, 'snapshot', '-v7.3');
+            % 普通快照用 v7，避免 v7.3 为大量小结构体字段逐一创建 HDF5 对象。
+            % 大快照仍保留 v7.3。先在目标目录写完并检查，再替换目标文件。
+            filename = char(filename);
+            [folder,stem,ext] = fileparts(filename);
+            if isempty(folder), folder = pwd; end
+            if isempty(ext), ext = '.mat'; end
+            target = fullfile(folder,[stem ext]);
+            assert(isfolder(folder) && ~isfolder(target),'请选择有效的 MAT 文件路径。');
+            partial = [tempname(folder) '.mat'];
+            cleanup = onCleanup(@() removePartialSnapshot(partial));
+            info = whos('snapshot');
+            if info.bytes < 1024^3
+                save(partial, 'snapshot', '-v7');
+            else
+                save(partial, 'snapshot', '-v7.3');
+            end
+            assert(~isempty(whos('-file',partial,'snapshot')), 'MAT 文件中未写入完整快照。');
+            [ok,msg] = movefile(partial,target);
+            assert(ok,'无法保存 MAT 文件。%s',msg);
         end
 
         function openResult(app, filename)
@@ -239,6 +258,8 @@ classdef MonoReverbMapApp < handle
                 '文件中的地图视图范围无效。');
             app.Layer = validatestring(s.layer, {'total','surface','bottom'});
             app.ThemeMode = validatestring(s.theme, {'dark','light'});
+            % 旧结果保持原有验收信息，默认值只用于下一次重算。
+            if ~isfield(s.settings,'computation_mode'), s.settings.computation_mode='quick'; end
             app.Settings = s.settings;
             app.ResultSettings = s.settings;
             app.Environment = s.environment;
@@ -422,20 +443,22 @@ classdef MonoReverbMapApp < handle
         end
 
         function buildPrecision(app, parent)
-            g = app.sidebarGrid(parent, [24 repmat(28,1,9) 55]);
+            g = app.sidebarGrid(parent, [24 repmat(28,1,8) 96]);
             app.heading(g, 1, '径向与接收时段');
-            names = {'maximum_range_km','bearing_count','range_step_km','BeamRayCount', ...
+            app.dropdown(g, 2, '计算模式', 'computation_mode', ...
+                {'快速预览 · 721 条','平衡计算 · 1441 条'}, {'quick','balanced'}, @() app.editInputs());
+            app.Inputs.computation_mode.Tag='ReverberationMode';
+            names = {'maximum_range_km','bearing_count','range_step_km', ...
                 'PulseDurationS','duration_s','ReverberationTimeStepS','display_window_s'};
-            titles = {'参考散射半径 / km','整圆方位数','径向步长上限 / km','初始声线数', ...
+            titles = {'参考散射半径 / km','整圆方位数','径向步长上限 / km', ...
                 '脉宽 / s','曲线总时长 / s','曲线时间步长 / s','地图单个时段 / s'};
             for k = 1:numel(names)
-                app.number(g, k+1, titles{k}, names{k}, [eps Inf], @() app.editInputs());
+                app.number(g, k+2, titles{k}, names{k}, [eps Inf], @() app.editInputs());
             end
-            app.dropdown(g, 10, '界面抽样未通过', 'BoundaryUnresolvedAction', ...
-                {'停止计算','输出诊断结果'}, {'error','warn'}, @() app.editInputs());
-            note = uilabel(g, 'Text','默认按接收总时长扩展散射半径。曲线时长和地图时段须为时间步长的整数倍，时间步长不得大于脉宽。', ...
+            note = uilabel(g, 'Text',['快速预览不补射。平衡计算保留补射，距离环二分，积分步长减半。两者均不做多轮收敛比较。' ...
+                '等声速平底使用镜像解。散射半径会随总时长扩展。'], ...
                 'WordWrap','on','UserData',struct('ThemeRole','muted'));
-            note.Layout.Row = 11; note.Layout.Column = [1 2];
+            note.Layout.Row = 10; note.Layout.Column = [1 2];
         end
 
         function buildPaths(app, parent)
@@ -497,10 +520,8 @@ classdef MonoReverbMapApp < handle
             for k = 1:numel(keys)
                 app.Inputs.(keys{k}).Value = s.options.(keys{k});
             end
-            app.Inputs.BoundaryUnresolvedAction.Value = 'error';
-            if isfield(s.options,'BoundaryUnresolvedAction')
-                app.Inputs.BoundaryUnresolvedAction.Value = s.options.BoundaryUnresolvedAction;
-            end
+            app.Inputs.computation_mode.Value = s.computation_mode;
+            app.toggleComputationMode();
             bottom = s.bottom_override;
             app.Inputs.useBottom.Value = ~isempty(bottom);
             if isempty(bottom)
@@ -534,7 +555,7 @@ classdef MonoReverbMapApp < handle
             for k = 1:numel(keys)
                 s.options.(keys{k}) = app.Inputs.(keys{k}).Value;
             end
-            s.options.BoundaryUnresolvedAction = app.Inputs.BoundaryUnresolvedAction.Value;
+            s.computation_mode = app.Inputs.computation_mode.Value;
             s.bottom_override = [];
             if app.Inputs.useBottom.Value
                 s.bottom_override = [app.Inputs.bottomSpeed.Value app.Inputs.bottomDensity.Value ...
@@ -552,6 +573,7 @@ classdef MonoReverbMapApp < handle
             end
             app.Settings = s;
             app.toggleBottomFields();
+            app.toggleComputationMode();
             app.settingsChanged();
         end
 
@@ -560,6 +582,7 @@ classdef MonoReverbMapApp < handle
             if strcmp(selected, app.Settings.mode), return; end
             previous = app.Settings;
             s = mono_reverb_map_environment('defaults', selected);
+            s.computation_mode = previous.computation_mode;
             paths = {'gebco_file','database_root','bellhop_executable'};
             for k = 1:numel(paths), s.(paths{k}) = previous.(paths{k}); end
             try
@@ -838,7 +861,11 @@ classdef MonoReverbMapApp < handle
 
         function progress(app, completed, count)
             app.ProgressLabel.Text = sprintf('方位 %d / %d', completed, count);
-            app.setStatus('正在计算逐方位混响');
+            if completed == count
+                app.setStatus('方位计算完成，正在生成地图和曲线');
+            else
+                app.setStatus('正在计算逐方位混响');
+            end
             drawnow;
             if app.CancelRequested, error('mono:AppCancelled', '计算已取消。'); end
         end
@@ -879,7 +906,12 @@ classdef MonoReverbMapApp < handle
             names = fieldnames(app.Inputs);
             for k = 1:numel(names), app.Inputs.(names{k}).Enable = toggle(on); end
             app.LayerField.Enable = toggle(on);
-            if on, app.toggleBottomFields(); end
+            if on, app.toggleBottomFields(); app.toggleComputationMode(); end
+        end
+
+        function toggleComputationMode(app)
+            analytic = strcmp(app.Settings.mode,'flat') && strlength(string(app.Settings.ssp_file))==0;
+            app.Inputs.computation_mode.Enable = toggle(~analytic);
         end
 
         function requireCurrentResult(app)
@@ -887,20 +919,28 @@ classdef MonoReverbMapApp < handle
         end
 
         function openDialog(app)
-            [file, folder] = uigetfile('*.mat','打开混响结果');
+            [file, folder] = mapFileDialog('uigetfile','*.mat','打开混响结果');
             if ischar(file), app.openResult(fullfile(folder,file)); end
         end
 
         function exportDialog(app, kind)
-            [file, folder] = uiputfile(['*.' lower(kind)], ['导出 ' kind], ['reverberation.' lower(kind)]);
-            if ~ischar(file), return; end
+            app.requireCurrentResult();
+            app.setStatus(['请选择 ' kind ' 保存位置']);
+            drawnow nocallbacks;
+            [file, folder] = mapFileDialog('uiputfile',['*.' lower(kind)], ['导出 ' kind], ['reverberation.' lower(kind)]);
+            if ~ischar(file)
+                app.setStatus(['已取消保存 ' kind]);
+                return;
+            end
             filename = fullfile(folder,file);
+            app.setStatus(['正在保存 ' kind ' · ' filename]);
+            drawnow nocallbacks;
             switch kind
                 case 'MAT', app.saveResult(filename);
                 case 'CSV', app.exportCurves(filename);
                 case 'PNG', app.exportFigure(filename);
             end
-            app.setStatus(['已保存 ' kind ' · ' file]);
+            app.setStatus(['已保存 ' kind ' · ' filename]);
         end
 
         function updateDataLabel(app)
@@ -1023,15 +1063,15 @@ classdef MonoReverbMapApp < handle
         function browsePath(app, key, kind)
             switch kind
                 case 'folder'
-                    selection = uigetdir(app.Inputs.(key).Value);
+                    selection = mapFileDialog('uigetdir',app.Inputs.(key).Value);
                 case 'profile'
-                    [file, folder] = uigetfile({'*.txt;*.csv;*.dat','两列无表头的声速剖面'}, '选择自备剖面');
+                    [file, folder] = mapFileDialog('uigetfile',{'*.txt;*.csv;*.dat','两列无表头的声速剖面'}, '选择自备剖面');
                     selection = fileSelection(file, folder);
                 case 'netcdf'
-                    [file, folder] = uigetfile('*.nc', '选择离线地形文件');
+                    [file, folder] = mapFileDialog('uigetfile','*.nc', '选择离线地形文件');
                     selection = fileSelection(file, folder);
                 otherwise
-                    [file, folder] = uigetfile({'*.exe;*','Bellhop 可执行文件'}, '选择 Bellhop');
+                    [file, folder] = mapFileDialog('uigetfile',{'*.exe;*','Bellhop 可执行文件'}, '选择 Bellhop');
                     selection = fileSelection(file, folder);
             end
             if ~ischar(selection), return; end
@@ -1044,10 +1084,30 @@ classdef MonoReverbMapApp < handle
         end
 
         function keys = optionInputs(~)
-            keys = {'CenterFrequencyHz','BeamRayCount','PulseDurationS','ReverberationTimeStepS', ...
+            keys = {'CenterFrequencyHz','PulseDurationS','ReverberationTimeStepS', ...
                 'ReverberationSurfaceMuDb','ReverberationBottomMuDb','ReverberationBottomRoughness'};
         end
     end
+end
+
+function varargout = mapFileDialog(name,varargin)
+    % 其他工程的测试替身可能遮蔽系统对话框，直接返回“取消”。
+    % 只在有冲突时临时调整优先级，取消、报错和成功返回都恢复用户路径。
+    if ~isdeployed
+        toolbox = fullfile(matlabroot,'toolbox','matlab','uitools');
+        if ~strcmpi(fileparts(which(name)),toolbox)
+            oldPath = path;
+            restore = onCleanup(@()path(oldPath));
+            addpath(toolbox,'-begin');
+            assert(strcmpi(fileparts(which(name)),toolbox), ...
+                'mono:DialogShadowed','系统文件选择框 %s 仍被 %s 遮蔽，请检查当前目录。',name,which(name));
+        end
+    end
+    [varargout{1:nargout}] = feval(name,varargin{:});
+end
+
+function removePartialSnapshot(filename)
+    if isfile(filename), delete(filename); end
 end
 
 function selection = fileSelection(file, folder)

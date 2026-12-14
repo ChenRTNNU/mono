@@ -83,6 +83,8 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     max_fold_rounds=option_value(opt,'MaxFoldRefinementRounds',4);
     max_nonlin_rounds=option_value(opt,'MaxNonlinearRefinementRounds',2);
     max_aux_rays_per_round=option_value(opt,'MaxAuxRaysPerRound',2000);
+    reduced=strcmp(option_value(opt,'ReverberationMode',''),'balanced') && ...
+        option_value(opt,'ReverberationReduceRefinement',false);
     enable_nonlin_refinement=option_value(opt,'EnableNonlinearBracketRefinement',true);
     discard_parsed_rays=option_value(opt,'ReverberationDiscardParsedRays',false);
     validateattributes(discard_parsed_rays,{'logical'},{'scalar'});
@@ -90,6 +92,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         ~option_value(opt,'ReverberationDeferCleanup',false);
     batch_peak=0;
     batch_count=0;
+    batch_width_limit=Inf;
     if compact
         assert(usejava('jvm'),'sonar:RayWorkspace','节省磁盘模式需要 MATLAB JVM。');
     end
@@ -111,7 +114,16 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     aux_ray_files={};
     discarded_ray_files={};
     corner_candidates=cell(0,1);
+    % 大范围地图中同一折点可能覆盖大量距离格。只在显式设置上限时
+    % 按类别保留诊断样本，不为超额样本复制反射历史。独立计算默认保留全部。
+    detail_limit=option_value(opt,'ReverberationDetailLimitPerKind',Inf);
+    validateattributes(detail_limit,{'numeric'},{'real','scalar','positive'});
+    assert(isinf(detail_limit) || detail_limit==fix(detail_limit), ...
+        'mono:DiagnosticLimit','每类诊断明细上限须为正整数或 Inf。');
+    corner_counts=struct('root',0,'geometric_gap',0,'outside_window_bound',0,'unresolved',0);
+    event_counts=struct();
     aux_call_counter=0;
+    extra_rays=0;
 
     split_retries=0;
     [rays,primary_limit]=trace_fan(name,beam);
@@ -335,8 +347,10 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     % Stage 3.5: 底坡折点补射与双侧独立求根 (RT-3a, RT-3b)
     % =========================================================================
     if ~isempty(corner_breaks)
+        shooter=@shoot_corner_angles;
+        if ~option_value(opt,'EnableCornerRefinement',true), shooter=[]; end
         [branches,diagnostics.corner_ray_files]=mono_refine_boundary_corners( ...
-            corner_breaks,@shoot_corner_angles,collision_tolerance);
+            corner_breaks,shooter,collision_tolerance,reduced);
         for bracket=1:numel(corner_breaks)
             resolve_corner(corner_breaks(bracket),branches(bracket));
         end
@@ -385,6 +399,8 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     diagnostics.compact_workspace=compact;
     diagnostics.peak_batch_bytes=batch_peak;
     diagnostics.bellhop_launches=batch_count;
+    % 含近垂直与坡折补射。分批失败后重试的角度不重复计入。
+    diagnostics.auxiliary_ray_count=extra_rays;
     diagnostics.batch_retries=split_retries;
     if ~isempty(corner_candidates), diagnostics.corner_candidates=vertcat(corner_candidates{:}); end
     diagnostics.domain_truncation.out_of_domain_rays=diagnostics.out_of_domain_rays;
@@ -396,6 +412,13 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         double(diagnostics.trajectory_limit)+numel(unresolved_direct)+weak_unresolved;
     diagnostics.branch_completeness.unresolved_events=unresolved_events;
     diagnostics.branch_completeness.complete=(diagnostics.unresolved_count==0);
+    if isfinite(detail_limit)
+        % 单腿状态在配对前统计。配对只为保留的示例补充最早到达时间。
+        diagnostics.detail_summary=struct('limit_per_kind',detail_limit, ...
+            'corner_counts_before_pairing',corner_counts,'event_counts',event_counts, ...
+            'corners_truncated',sum(structfun(@double,corner_counts))>numel(corner_candidates), ...
+            'events_truncated',sum(structfun(@double,event_counts))>numel(unresolved_events));
+    end
 
     % =========================================================================
     % 嵌套函数区
@@ -833,6 +856,21 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
                 end
                 req_cells{b}=pts;
             end
+            if reduced
+                % 每个间隙原有 15 个等距内点。先在各间隙对称抽取 7、3 或 1 个，
+                % 避免全局抽稀时某些区间完全没有样本。
+                gaps=sum(cellfun(@numel,req_cells))/15;
+                stride=1;
+                while stride<8 && gaps*(16/stride-1)>max_aux_rays_per_round
+                    stride=2*stride;
+                end
+                if stride>1
+                    for b=1:nt
+                        groups=reshape(req_cells{b},15,[]);
+                        req_cells{b}=reshape(groups(stride:stride:15,:),1,[]);
+                    end
+                end
+            end
             all_req=unique_tol([req_cells{:}],1e-12);
             if isempty(all_req), break; end
             if numel(all_req)>max_aux_rays_per_round
@@ -1169,6 +1207,10 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
                     [ranges(cell_index),ranges(cell_index)],cell_index,min(p(2),q(2)), ...
                     'corner_candidate_unresolved');
             end
+            if isfinite(detail_limit)
+                corner_counts.(status)=corner_counts.(status)+1;
+                if corner_counts.(status)>detail_limit, continue; end
+            end
             details=struct('cell_index',cell_index,'boundary',layer,'range_m',ranges(cell_index), ...
                 'corner_m',bracket.corner_m,'angle_bounds_deg',bracket.angles,'first_hit',first, ...
                 'tail_hit',tail,'planes',[left(first,8),right(first,8)], ...
@@ -1348,6 +1390,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             % makes the horizontal estimate optimistic. The standard 2D
             % build can emit 100000 points per ray (about 5.4 MiB).
             if total*estimate>128*2^20, width=min(width,256); end
+            width=min(width,batch_width_limit);
         end
         first_ray=1;
         limited=false;
@@ -1383,6 +1426,8 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
             if retry
                 split_retries=split_retries+1;
                 width=floor(numel(ids)/2);
+                % 同一传播腿的后续角扇复用拆分上限，仍逐批检查实际字节数。
+                if reduced, batch_width_limit=min(batch_width_limit,width); end
             else
                 first_ray=last_ray+1;
             end
@@ -1493,6 +1538,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         file=fullfile(folder,[stem '.ray']);
         assert(~isfile(file) && ~isfile([stem '.prt']),'sonar:OutputExists','不能复用旧射线文件：%s',file);
         [corner_rays,limited]=trace_fan(stem,angles);
+        extra_rays=extra_rays+numel(angles);
         if limited
             diagnostics.trajectory_limit=true;
         end
@@ -1524,6 +1570,7 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
         file=fullfile(folder,[stem '.ray']);
         assert(~isfile(file) && ~isfile([stem '.prt']),'sonar:OutputExists','不能复用旧射线文件：%s',file);
         [aux_rays,trajectory_limit]=trace_fan(stem,angles);
+        extra_rays=extra_rays+numel(angles);
         if trajectory_limit
             diagnostics.trajectory_limit=true;
         end
@@ -1637,6 +1684,11 @@ function [arr, diagnostics] = mono_boundary_ray_paths(base,bty,ssp,env_depth,sou
     end
 
     function add_unresolved_event(category,boundary,angle_bounds,range_bounds,cell_ids,min_delay,reason)
+        if isfinite(detail_limit)
+            if ~isfield(event_counts,category), event_counts.(category)=0; end
+            event_counts.(category)=event_counts.(category)+1;
+            if event_counts.(category)>detail_limit, return; end
+        end
         unresolved_events(end+1)=struct('category',category,'boundary',boundary, ...
             'angle_bounds_deg',angle_bounds,'range_bounds_m',range_bounds, ...
             'cell_indices',cell_ids(:).','min_delay_s',min_delay,'reason',reason); %#ok<AGROW>

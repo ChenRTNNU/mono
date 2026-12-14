@@ -2,6 +2,19 @@
 
 本目录是可独立运行的单基地海面和海底混响 MATLAB 源码包。传播、散射、环带加密和脉冲门计算采用 App 的方法，运行所需的 MATLAB 函数均随本目录提供。`private/SYNC_MANIFEST.json` 和 `.csv` 记录从 ACT2 同步时的 SHA-256。本工程在该副本上更新了坡折补射和近源环带，清单保留作原始来源记录。输出为单位发射源的三分量相对混响级（dB），模型版本为 `physical_boundary_paths_v2`。
 
+## 可直接运行的算例
+
+在 MATLAB 中切换到本目录，选择下面一个脚本运行。两者均使用变声速剖面，需配置 Bellhop。脚本自动分批清理中间射线文件，在本目录的 `sound_field_workspace` 下为每次计算新建结果目录，保存 MAT、CSV 和 PNG。
+
+| 命令 | 默认设置 | 结果目录 |
+|---|---|---|
+| `run_flat_munk` | 平衡模式，5000 m 平底，Munk 剖面，收发同址同深 1300 m，200 Hz，12 s | `result.output_dir` |
+| `run_workspace_case` | 快速模式，3 个平台各 36 个方位，发射深度 100 m、接收深度 50 m，200、400、800 Hz，50 s | `results{1}.output_dir` 等 |
+
+第二个脚本的地形、各方位声速剖面和平台参数都直接写在脚本中，不依赖上级目录的历史参数文件。单方位试算可在脚本开头设置 `platform_ids = 1` 和 `azimuth_deg = 0`。单方位使用整圆权重，不能代表实际非均匀环境的全方位平均。原始地形给到 200 km，实际按旧参数导入入口使用 30 km 查询距离、0.1 km 初始环宽上限，并自动扩展到覆盖 50 s 的散射域。旧参数没有指定脉宽和散射系数，脚本采用独立版的 0.5 s、海面 −40 dB、海底 −27 dB 及粗糙度 0.2。海况和横波字段仅保留原值，未加入散射或传播计算。
+
+快速和平衡模式的导出图及 MAT 重绘图显示“未做收敛检查”。已执行但未通过的抽样检查、散射域不完整仍分别提示。
+
 ## 独立运行与外部 Bellhop 配置
 
 - **平底等声速算例**采用解析镜像路径，无需调用 Bellhop。
@@ -76,6 +89,12 @@ t = validate_mono_reverberation_revised();
 - `surface_direct_paths` 与 `surface_direct_details`（候选格索引、距离、发射角、入射角、单程时延、弧长、扩展、计入单程吸收后的功率与损耗 dB）；
 - `unresolved_surface_direct_cells` 与 `surface_direct_unresolved`（未解格索引、距离及明确原因，如 `critical_grazing_limit`、`near_bottom_tangency`、`grazing_surface_incidence`、`near_caustic_spreading`、`root_solver_failed`、`clearance_solver_failed`）；
 - `surface_direct_elapsed_s`（海面直达解析分支用时）。
+
+## 地图单次采样接口
+
+独立入口不指定 `cfg.options.ReverberationMode` 时保留原来的迭代和验收逻辑。设为 `'quick'` 时固定 721 条主射线，关闭局部补射并采用初始自适应网格。设为 `'balanced'` 时固定 1441 条主射线，保留局部补射，将每个初始环一分为二，并将显式或自动步长减半。实际步长记录在各方位的 `path_quality.final_ray_step_m`。
+
+这两种模式均只求解选定网格，结果标记 `boundary_sampling_checked=false`、`boundary_sampling_passed=false` 和 `spatial_convergence.checked=false`。单次采样仍保存路径覆盖及未解析事件。磁盘空间、输入数据与传播程序错误照常中止。独立调用时应显式设置 `ReverberationKeepIntermediateRays=false` 以启用分批清理。
 
 ## 适用范围
 
