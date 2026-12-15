@@ -315,9 +315,11 @@ classdef MonoReverbMapApp < handle
             tiles = tiledlayout(fig, 3, 1, 'TileSpacing','compact','Padding','compact');
             mapAx = nexttile(tiles, [2 1]);
             mono_reverb_map_plot('map', mapAx, app.Bathy, app.Settings, app.Result, ...
-                app.WindowIndices, app.Layer, [], app.Theme, app.Scales);
-            app.applyViewport(mapAx, app.viewport());
+                app.WindowIndices, app.Layer, [], app.Theme, app.Scales, ...
+                app.viewport(), 180/get(groot,'ScreenPixelsPerInch'));
             mono_reverb_map_plot('curves', nexttile(tiles), app.Result, app.WindowIndices, [], app.Theme);
+            drawnow nocallbacks
+            mono_reverb_map_plot('refresh',mapAx);
             exportgraphics(tiles, filename, 'Resolution',180, 'BackgroundColor',app.Theme.bg);
         end
     end
@@ -502,6 +504,14 @@ classdef MonoReverbMapApp < handle
             end
             app.button(bar, '还原视图', @() app.redrawMap(false));
             app.MapAxes = uiaxes(plots, 'FontSize',11, 'Tag','ReverbMap');
+            % R2022a 的窗口 SizeChangedFcn 早于网格完成布局，此时坐标轴仍是旧尺寸。
+            try
+                addlistener(app.MapAxes,'MarkedClean',@(~,~) app.resizeMap());
+            catch
+                % 保留没有此图形事件的 MATLAB 版本的窗口回调。
+                app.Figure.AutoResizeChildren='off';
+                app.Figure.SizeChangedFcn=@(~,~) app.resizeMap();
+            end
             app.ReadoutLabel = uilabel(plots, 'Text','', 'WordWrap','on', ...
                 'UserData',struct('ThemeRole','ink2'));
             window = app.grid(plots, {'1x'}, {105,57,85,57,85,62,'1x'}, 'panel2');
@@ -670,13 +680,19 @@ classdef MonoReverbMapApp < handle
             app.refreshButtons();
         end
 
+        function resizeMap(app)
+            if isempty(app.Drag) && isgraphics(app.MapAxes) && ~isempty(app.Result)
+                mono_reverb_map_plot('refresh',app.MapAxes);
+            end
+        end
+
         function redrawMap(app, keepView)
-            oldView = app.viewport();
+            oldView = [];
+            if keepView && ~isempty(app.Bathy), oldView = app.viewport(); end
             result = app.Result;
             if app.Stale, result = []; end
             mono_reverb_map_plot('map', app.MapAxes, app.Bathy, app.Settings, result, ...
-                app.WindowIndices, app.Layer, [], app.Theme, app.Scales);
-            if keepView && ~isempty(app.Bathy), app.applyViewport(app.MapAxes, oldView); end
+                app.WindowIndices, app.Layer, [], app.Theme, app.Scales, oldView);
             app.setMapInteractivity();
             if ~isempty(app.Readout)
                 app.inspect(app.Readout.latitude, app.Readout.longitude);
@@ -852,6 +868,7 @@ classdef MonoReverbMapApp < handle
             if strcmp(event.Key, 'escape') && ~app.Busy
                 app.Drag = [];
                 app.clearDragGraphic();
+                mono_reverb_map_plot('refresh',app.MapAxes);
                 app.selectTool('inspect');
             end
         end
@@ -875,9 +892,11 @@ classdef MonoReverbMapApp < handle
             limits = [app.MapAxes.XLim app.MapAxes.YLim];
         end
 
-        function applyViewport(~, ax, limits)
+        function applyViewport(app, ax, limits)
             ax.XLim = limits(1:2);
             ax.YLim = limits(3:4);
+            % 拖动期间平移现有图像，松开鼠标后再对新视野取样。
+            if isempty(app.Drag), mono_reverb_map_plot('refresh',ax); end
         end
 
         function progress(app, completed, count)

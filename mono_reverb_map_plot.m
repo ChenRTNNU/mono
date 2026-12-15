@@ -5,6 +5,8 @@ function out = mono_reverb_map_plot(action, varargin)
     switch action
         case 'map'
             draw_map(varargin{:});
+        case 'refresh'
+            refresh_raster(varargin{:});
         case 'curves'
             draw_curves(varargin{:});
         case 'lookup'
@@ -18,46 +20,49 @@ function out = mono_reverb_map_plot(action, varargin)
     end
 end
 
-function draw_map(ax, bathy, cfg, result, window, component, callback, theme, scales)
+function draw_map(ax, bathy, cfg, result, window, component, callback, theme, scales, viewport, density)
     if nargin < 7, callback = []; end
     if nargin < 8 || isempty(theme), theme = mono_reverb_map_theme('light'); end
     component = char(component);
     colors = map_colors(theme);
     bounds = display_extent(cfg);
+    if nargin<10 || isempty(viewport), viewport=bounds; end
+    if nargin<11, density=1; end
     configure_axes(ax, theme, callback);
     colorbar(ax,'off');
     legend(ax,'off');
     xlabel(ax,'经度 (°)');
     ylabel(ax,'纬度 (°)');
-    xlim(ax,bounds(1:2));
-    ylim(ax,bounds(3:4));
+    xlim(ax,viewport(1:2));
+    ylim(ax,viewport(3:4));
+    ax.SortMethod='childorder';
     daspect(ax,[1/max(0.05,cosd(mean(bounds(3:4)))) 1 1]);
 
     [lon,lat,depth] = display_grid(bathy,bounds);
-    if ~isempty(depth)
+    show_result=has_map_data(result);
+    if ~show_result && isappdata(ax,'ReverbPixelCache'), rmappdata(ax,'ReverbPixelCache'); end
+    if ~show_result && ~isempty(depth)
         base_rgb = bathy_rgb(depth,colors);
         basemap = image(ax,lon([1 end]),lat([1 end]),base_rgb);
         make_passive(basemap);
     end
 
-    if has_map_data(result)
+    if show_result
         if nargin < 9 || isempty(scales), scales = calculate_scales(result); end
         [columns,weights,time_edges] = window_data(result,window);
         limits = scales.(component);
         palette = turbo(256);
         colormap(ax,palette);
         ax.CLim = limits;
-        [vertices,faces,power] = map_faces(cfg,result,columns,weights,component,bounds);
-        if ~isempty(faces)
-            values = 10*log10(power);
-            indices = 1+floor(size(palette,1)*(values-limits(1))/diff(limits));
-            indices = max(1,min(size(palette,1),indices));
-            rgb = palette(indices,:);
-            rgb(power==0,:) = repmat(colors.zero,nnz(power==0),1);
-            cells = patch(ax,'Faces',faces,'Vertices',vertices, ...
-                'FaceVertexCData',rgb,'FaceColor','flat','EdgeColor','none');
-            make_passive(cells);
-        end
+        % 只存本时窗的单元颜色与几何，不在图形对象中持有完整快照。
+        state=raster_state(cfg,result,columns,weights,component,limits,palette,colors);
+        state.grid.lon=lon; state.grid.lat=lat; state.grid.depth=depth;
+        state.grid.outside=theme.plot_bg;
+        state.density=density;
+        cells=image('Parent',ax,'CData',zeros(2,2,3,'uint8'),'Tag','ReverbRaster', ...
+            'UserData',state,'Visible','off');
+        if isprop(cells,'Interpolation'), cells.Interpolation='nearest'; end
+        make_passive(cells);
 
         scale = colorbar(ax,'eastoutside');
         scale.Color = theme.ink2;
@@ -106,6 +111,10 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
     key.TextColor = theme.ink2;
     apply_axes_labels(ax,theme);
     hold(ax,'off');
+    if show_result
+        drawnow nocallbacks
+        refresh_raster(ax);
+    end
 end
 
 function lines=quality_heading(heading,label)
@@ -176,41 +185,108 @@ function draw_curves(ax, result, window, callback, theme)
     hold(ax,'off');
 end
 
-function [vertices,faces,power] = map_faces(cfg,result,columns,weights,component,bounds)
-    count = numel(result.azimuth_deg);
-    width = 360/count;
-    % 大角宽也分成小扇段，避免整圆环带用单个带孔多边形绘制。
-    parts = ceil(width/45);
-    arc_count = max(2,ceil(width/(4*parts))+1);
-    vertices_by_bearing = cell(count*parts,1);
-    faces_by_bearing = cell(count*parts,1);
-    power_by_bearing = cell(count*parts,1);
-    vertex_offset = 0;
-    for k = 1:count
-        radial = result.radials{k};
+function state = raster_state(cfg,result,columns,weights,component,limits,palette,colors)
+    grid.source=[cfg.longitude cfg.latitude];
+    grid.bearings=result.azimuth_deg(:);
+    grid.colors=colors;
+    n=numel(grid.bearings);
+    grid.edges=cell(n,1);
+    values=cell(n,1);
+    for k=1:n
+        radial=result.radials{k};
         if isempty(radial), continue; end
-        edges = radial.range_edges_km(:);
-        rings = (1:numel(edges)-1).';
-        columns_offset = (0:arc_count-1)*numel(edges);
-        inner = rings+columns_offset;
-        outer = inner+1;
-        local_faces = [outer,fliplr(inner)];
-        values = component_power(radial,columns,weights,component);
-        bearing = result.azimuth_deg(k);
-        sector_edges = bearing+linspace(-width/2,width/2,parts+1);
-        for n = 1:parts
-            theta = linspace(sector_edges(n),sector_edges(n+1),arc_count);
-            [lon,lat] = destination(cfg.longitude,cfg.latitude,theta,edges);
-            index = (k-1)*parts+n;
-            vertices_by_bearing{index} = [wrap_for_view(lon(:),bounds),lat(:)];
-            faces_by_bearing{index} = local_faces+vertex_offset;
-            power_by_bearing{index} = values;
-            vertex_offset = vertex_offset+numel(lon);
-        end
+        grid.edges{k}=radial.range_edges_km(:);
+        values{k}=component_power(radial,columns,weights,component);
     end
-    vertices = vertcat(vertices_by_bearing{:});
-    faces = vertcat(faces_by_bearing{:});
-    power = vertcat(power_by_bearing{:});
+    % 连续编号仅用于显示。各方位可有不同的环数、环宽和岸线截断距离。
+    grid.offsets=cumsum([0;cellfun(@numel,values)]);
+    power=vertcat(values{:});
+    index=1+floor(size(palette,1)*(10*log10(power)-limits(1))/diff(limits));
+    index=max(1,min(size(palette,1),index));
+    rgb=palette(index,:);
+    rgb(power==0,:)=repmat(colors.zero,nnz(power==0),1);
+    state.grid=grid;
+    state.rgb=uint8(255*rgb);
+end
+
+function refresh_raster(ax)
+    if ~isgraphics(ax), return; end
+    h=findobj(ax,'Type','image','Tag','ReverbRaster');
+    if isempty(h), return; end
+    state=h.UserData;
+    view=[ax.XLim ax.YLim];
+    % 等比例坐标轴的实际绘图区常小于布局分配的矩形。PNG 导出按输出 DPI 取样。
+    rect=getpixelposition(ax);
+    ratio=diff(ax.XLim)/diff(ax.YLim)*ax.DataAspectRatio(2)/ax.DataAspectRatio(1);
+    sizeXY=state.density*min(rect(3)/ratio,rect(4))*[ratio 1];
+    sizeXY=max(2,ceil(sizeXY*min(1,sqrt(4e6/max(1,prod(sizeXY))))));
+    key=[view sizeXY];
+    cache=getappdata(ax,'ReverbPixelCache');
+    % 已显示的同一张图像只会改变视野或尺寸。换层、换窗时新建的图像初始隐藏。
+    sameView=~isempty(cache) && isequal(cache.key,key);
+    if sameView && strcmp(h.Visible,'on'), return; end
+    if ~sameView || ~isequaln(cache.grid,state.grid)
+        cache=sample_grid(state.grid,view,sizeXY);
+        cache.grid=state.grid;
+        cache.key=key;
+        setappdata(ax,'ReverbPixelCache',cache);
+    end
+    rgb=cache.background;
+    valid=cache.ids>0;
+    rgb(valid,:)=state.rgb(cache.ids(valid),:);
+    set(h,'CData',reshape(rgb,sizeXY(2),sizeXY(1),3), ...
+        'XData',cache.x,'YData',cache.y,'Visible','on');
+end
+
+function cache = sample_grid(grid,view,sizeXY)
+    % 图像的 XData/YData 指首末像素中心。按行分块，避免高分辨率下大量临时矩阵。
+    nx=sizeXY(1); ny=sizeXY(2);
+    x=view(1)+((1:nx)-.5)*(view(2)-view(1))/nx;
+    y=view(3)+((1:ny)-.5)*(view(4)-view(3))/ny;
+    cache.x=x([1 end]); cache.y=y([1 end]);
+    ids=zeros(ny,nx,'uint32');
+    base=repmat(reshape(uint8(255*grid.outside),1,1,3),ny,nx);
+    step=max(1,floor(200000/nx));
+    for first=1:step:ny
+        rows=first:min(first+step-1,ny);
+        [lon,lat]=meshgrid(x,y(rows));
+        [distance,bearing]=distance_and_bearing(grid.source(1),grid.source(2),mod(lon+180,360)-180,lat);
+        sector=bearing_index(bearing,grid.bearings);
+        sector(abs(lat)>90)=0;
+        tile=zeros(size(distance),'uint32');
+        for k=1:numel(grid.edges)
+            if isempty(grid.edges{k}), continue; end
+            pixels=find(sector==k);
+            if isempty(pixels), continue; end
+            ring=discretize(distance(pixels),grid.edges{k});
+            ok=~isnan(ring);
+            tile(pixels(ok))=grid.offsets(k)+ring(ok);
+        end
+        % 仅底图水深沿用双线性插值。每个有贡献的像素直接查原始单元，功率不插值。
+        if numel(grid.lon)>=2 && numel(grid.lat)>=2
+            inside=lon>=grid.lon(1) & lon<=grid.lon(end) & lat>=grid.lat(1) & lat<=grid.lat(end);
+            z=interp2(grid.lon,grid.lat,grid.depth,lon,lat,'linear',NaN);
+            land=inside & isfinite(z) & z<=0;
+            missing=inside & ~isfinite(z);
+            tile(land | missing)=0;
+            water=uint8(255.*bathy_rgb(z,grid.colors));
+            for c=1:3
+                v=water(:,:,c);
+                v(~inside)=255*grid.outside(c);
+                v(land)=255*grid.colors.land(c);
+                v(missing)=255*grid.colors.missing(c);
+                base(rows,:,c)=v;
+            end
+        end
+        ids(rows,:)=tile;
+    end
+    cache.ids=ids(:);
+    cache.background=reshape(base,[],3);
+end
+
+function k = bearing_index(bearing,bearings)
+    width=360/numel(bearings);
+    k=1+floor(mod(bearing-bearings(1)+width/2,360)/width);
 end
 
 function scale = calculate_scales(result)
@@ -275,8 +351,7 @@ function info = lookup_cell(result,cfg,window,latitude,longitude,bathy)
     if ~has_map_data(result), return; end
 
     bearings = result.azimuth_deg;
-    width = 360/numel(bearings);
-    k = 1+floor(mod(bearing-bearings(1)+width/2,360)/width);
+    k = bearing_index(bearing,bearings);
     radial = result.radials{k};
     if isempty(radial), return; end
     edges = radial.range_edges_km;
@@ -470,20 +545,11 @@ function lon = wrap_for_view(lon,bounds)
     lon = center+mod(lon-center+180,360)-180;
 end
 
-function [lon,lat] = destination(lon0,lat0,bearing,distance)
-    % 球面正算，半径与 act2 的 sonar_destination 一致。
-    rho = distance/6371.0088;
-    argument = sind(lat0)*cos(rho)+cosd(lat0)*sin(rho).*cosd(bearing);
-    lat = asind(max(-1,min(1,argument)));
-    lon = lon0+atan2d(sin(rho).*sind(bearing)*cosd(lat0), ...
-        cos(rho)-sind(lat0)*sind(lat));
-end
-
 function [distance,bearing] = distance_and_bearing(lon0,lat0,lon,lat)
     dlon = mod(lon-lon0+180,360)-180;
-    a = sind((lat-lat0)/2)^2+cosd(lat0)*cosd(lat)*sind(dlon/2)^2;
+    a = sind((lat-lat0)/2).^2+cosd(lat0).*cosd(lat).*sind(dlon/2).^2;
     a = max(0,min(1,a));
     distance = 2*6371.0088*atan2(sqrt(a),sqrt(1-a));
-    bearing = mod(atan2d(sind(dlon)*cosd(lat), ...
-        cosd(lat0)*sind(lat)-sind(lat0)*cosd(lat)*cosd(dlon)),360);
+    bearing = mod(atan2d(sind(dlon).*cosd(lat), ...
+        cosd(lat0).*sind(lat)-sind(lat0).*cosd(lat).*cosd(dlon)),360);
 end
