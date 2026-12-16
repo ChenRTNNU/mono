@@ -7,6 +7,8 @@ function out = mono_reverb_map_plot(action, varargin)
             draw_map(varargin{:});
         case 'refresh'
             refresh_raster(varargin{:});
+        case 'frame'
+            show_frame(varargin{:});
         case 'curves'
             draw_curves(varargin{:});
         case 'lookup'
@@ -59,6 +61,8 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
         state.grid.lon=lon; state.grid.lat=lat; state.grid.depth=depth;
         state.grid.outside=theme.plot_bg;
         state.density=density;
+        quality=mono_reverb_map_quality(result);
+        state.quality=quality.label;
         cells=image('Parent',ax,'CData',zeros(2,2,3,'uint8'),'Tag','ReverbRaster', ...
             'UserData',state,'Visible','off');
         if isprop(cells,'Interpolation'), cells.Interpolation='nearest'; end
@@ -68,17 +72,7 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
         scale.Color = theme.ink2;
         scale.Label.String = '单元接收功率贡献（dB，相对单位发射功率）';
         scale.Label.Color = theme.ink2;
-        labels = struct('total','总混响贡献','surface','海面混响贡献','bottom','海底混响贡献');
-        heading = sprintf('%s  |  接收时间窗 %.6g–%.6g s', ...
-            labels.(component),time_edges(1),time_edges(2));
-        if isfield(result,'time_domain_complete')
-            bins = result.time_s > time_edges(1) & result.time_s <= time_edges(2);
-            if any(~result.time_domain_complete(bins))
-                heading = [heading '  |  散射域部分覆盖'];
-            end
-        end
-        quality = mono_reverb_map_quality(result);
-        title(ax,quality_heading(heading,quality.label));
+        title(ax,map_heading(result,component,time_edges,state.quality));
         legend_colors = [colors.zero;colors.land;colors.water;colors.missing];
         legend_labels = {'模型零贡献','陆地','未计算水域','地形缺测'};
     else
@@ -117,6 +111,35 @@ function draw_map(ax, bathy, cfg, result, window, component, callback, theme, sc
     end
 end
 
+function lines=map_heading(result,component,edges,quality)
+    labels=struct('total','总混响贡献','surface','海面混响贡献','bottom','海底混响贡献');
+    heading=sprintf('%s  |  接收时间窗 %.6g–%.6g s',labels.(component),edges(1),edges(2));
+    if isfield(result,'time_domain_complete')
+        bins=result.time_s>edges(1) & result.time_s<=edges(2);
+        if any(~result.time_domain_complete(bins))
+            heading=[heading '  |  散射域部分覆盖'];
+        end
+    end
+    lines=quality_heading(heading,quality);
+end
+
+function show_frame(ax,curveAx,result,index,component)
+    % 保留地图的视野、像素映射和固定色标，曲线只移动时窗标记。
+    h=findobj(ax,'Tag','ReverbRaster');
+    band=findobj(curveAx,'Tag','ReverbWindow');
+    assert(isscalar(h) && isscalar(band),'当前地图或曲线不可用。');
+    state=h.UserData;
+    [columns,weights,edges]=window_data(result,index);
+    state.rgb=cell_colors(result,columns,weights,component,ax.CLim,colormap(ax),state.grid.colors);
+    h.UserData=state;
+    refresh_raster(ax,true);
+    ax.Title.String=map_heading(result,component,edges,state.quality);
+    band.XData=edges([1 2 2 1]);
+    % 长记录中的单帧可能还不到一个显示像素，用轮廓标明当前位置。
+    band.EdgeColor=band.FaceColor;
+    band.EdgeAlpha=.8;
+end
+
 function lines=quality_heading(heading,label)
     lines=[heading '  |  ' label];
     if numel(lines)>52, lines={heading;label}; end
@@ -151,7 +174,7 @@ function draw_curves(ax, result, window, callback, theme)
         xlim(ax,[0 result.time_s(end)]);
         ylim(ax,limits);
         band = patch(ax,time_edges([1 2 2 1]),limits([1 1 2 2]), ...
-            theme.accent_hi,'FaceAlpha',.13,'EdgeColor','none');
+            theme.accent_hi,'FaceAlpha',.13,'EdgeColor','none','Tag','ReverbWindow');
         make_passive(band);
         level(~isfinite(level)) = NaN;
         t = [0;result.time_s(:)];
@@ -191,25 +214,33 @@ function state = raster_state(cfg,result,columns,weights,component,limits,palett
     grid.colors=colors;
     n=numel(grid.bearings);
     grid.edges=cell(n,1);
-    values=cell(n,1);
     for k=1:n
         radial=result.radials{k};
         if isempty(radial), continue; end
         grid.edges{k}=radial.range_edges_km(:);
-        values{k}=component_power(radial,columns,weights,component);
     end
     % 连续编号仅用于显示。各方位可有不同的环数、环宽和岸线截断距离。
-    grid.offsets=cumsum([0;cellfun(@numel,values)]);
+    grid.offsets=cumsum([0;max(0,cellfun(@numel,grid.edges)-1)]);
+    state.grid=grid;
+    state.rgb=cell_colors(result,columns,weights,component,limits,palette,colors);
+end
+
+function rgb = cell_colors(result,columns,weights,component,limits,palette,colors)
+    values=cell(numel(result.radials),1);
+    for k=1:numel(values)
+        radial=result.radials{k};
+        if ~isempty(radial), values{k}=component_power(radial,columns,weights,component); end
+    end
     power=vertcat(values{:});
     index=1+floor(size(palette,1)*(10*log10(power)-limits(1))/diff(limits));
     index=max(1,min(size(palette,1),index));
     rgb=palette(index,:);
     rgb(power==0,:)=repmat(colors.zero,nnz(power==0),1);
-    state.grid=grid;
-    state.rgb=uint8(255*rgb);
+    rgb=uint8(255*rgb);
 end
 
-function refresh_raster(ax)
+function refresh_raster(ax,recolor)
+    if nargin<2, recolor=false; end
     if ~isgraphics(ax), return; end
     h=findobj(ax,'Type','image','Tag','ReverbRaster');
     if isempty(h), return; end
@@ -222,10 +253,10 @@ function refresh_raster(ax)
     sizeXY=max(2,ceil(sizeXY*min(1,sqrt(4e6/max(1,prod(sizeXY))))));
     key=[view sizeXY];
     cache=getappdata(ax,'ReverbPixelCache');
-    % 已显示的同一张图像只会改变视野或尺寸。换层、换窗时新建的图像初始隐藏。
+    % 播放沿用同一张图像，视野不变时只更新颜色。
     sameView=~isempty(cache) && isequal(cache.key,key);
-    if sameView && strcmp(h.Visible,'on'), return; end
-    if ~sameView || ~isequaln(cache.grid,state.grid)
+    if sameView && strcmp(h.Visible,'on') && ~recolor, return; end
+    if ~sameView || (~recolor && ~isequaln(cache.grid,state.grid))
         cache=sample_grid(state.grid,view,sizeXY);
         cache.grid=state.grid;
         cache.key=key;

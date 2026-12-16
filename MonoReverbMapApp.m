@@ -29,6 +29,13 @@ classdef MonoReverbMapApp < handle
         ReadoutLabel
         WindowFields
         WindowButton
+        PlayButton
+        FullPlayButton
+        StopButton
+        FrameRate
+        FrameLabel
+        PlayTimer = []
+        PlayRange = []
         LayerField
         RunButton
         CancelButton
@@ -71,6 +78,7 @@ classdef MonoReverbMapApp < handle
         end
 
         function delete(app)
+            app.releaseTimer();
             if isgraphics(app.Figure)
                 delete(app.Figure);
             end
@@ -113,6 +121,7 @@ classdef MonoReverbMapApp < handle
 
         function run(app, outputRoot)
             if app.Busy, return; end
+            app.resetPlayback();
             if app.Inputs.longitude.Value ~= app.Settings.longitude || app.Inputs.latitude.Value ~= app.Settings.latitude
                 app.setSource(app.Inputs.longitude.Value, app.Inputs.latitude.Value);
             end
@@ -181,19 +190,42 @@ classdef MonoReverbMapApp < handle
 
         function selectWindow(app, startTime, endTime)
             if isempty(app.Result), return; end
-            edges = app.Result.map_time_edges_s;
-            validateattributes([startTime endTime], {'numeric'}, {'real','finite','numel',2});
-            times = sort(max(edges(1), min(edges(end), [startTime endTime])));
-            tol = 32*eps(max(1, edges(end)));
-            first = find(edges(1:end-1) <= times(1)+tol, 1, 'last');
-            if times(2)-times(1) <= tol
-                last = first;
-            else
-                last = find(edges(1:end-1) < times(2)-tol, 1, 'last');
-                last = max(first, last);
-            end
-            app.WindowIndices = [first last];
+            app.resetPlayback();
+            app.WindowIndices = windowIndices(app.Result.map_time_edges_s,startTime,endTime);
             app.redrawResults(true);
+        end
+
+        function play(app,startTime,endTime)
+            % 无参数播放全程。范围只用于选帧，WindowIndices 始终对应当前显示帧。
+            app.requireCurrentResult();
+            edges=app.Result.map_time_edges_s;
+            if nargin==1, startTime=edges(1); endTime=edges(end); end
+            range=windowIndices(edges,startTime,endTime);
+            app.resetPlayback();
+            app.PlayRange=range;
+            app.WindowFields(1).Value=edges(range(1));
+            app.WindowFields(2).Value=edges(range(2)+1);
+            app.showFrame(range(1));
+            if range(1)<range(2)
+                app.startClock();
+            else
+                app.setStatus('所选范围仅含一帧，可扩大时窗或选择全程播放');
+            end
+        end
+
+        function pausePlayback(app)
+            if isempty(app.PlayTimer), return; end
+            app.releaseTimer();
+            app.PlayButton.Text='继续';
+            app.setStatus('已暂停播放');
+        end
+
+        function stopPlayback(app)
+            if isempty(app.PlayRange), return; end
+            app.releaseTimer();
+            app.showFrame(app.PlayRange(1));
+            app.resetPlayback();
+            app.setStatus('已回到播放起点');
         end
 
         function setLayer(app, layer)
@@ -217,6 +249,7 @@ classdef MonoReverbMapApp < handle
 
         function saveResult(app, filename)
             app.requireCurrentResult();
+            app.pausePlayback();
             snapshot = struct('version', 1, 'settings', app.Settings, ...
                 'environment', app.ResultEnvironment, 'result', app.Result, 'bathy', app.Bathy, ...
                 'scales', app.Scales, 'window_indices', app.WindowIndices, ...
@@ -244,6 +277,7 @@ classdef MonoReverbMapApp < handle
         end
 
         function openResult(app, filename)
+            app.pausePlayback();
             contents = load(filename, 'snapshot');
             required = {'version','settings','environment','result','bathy','scales', ...
                 'window_indices','layer','theme','readout','viewport'};
@@ -259,6 +293,7 @@ classdef MonoReverbMapApp < handle
             validateattributes(s.viewport, {'numeric'}, {'real','finite','numel',4});
             assert(s.viewport(1) < s.viewport(2) && s.viewport(3) < s.viewport(4), ...
                 '文件中的地图视图范围无效。');
+            app.resetPlayback();
             app.Layer = validatestring(s.layer, {'total','surface','bottom'});
             app.ThemeMode = validatestring(s.theme, {'dark','light'});
             % 旧结果保持原有验收信息，默认值只用于下一次重算。
@@ -290,6 +325,7 @@ classdef MonoReverbMapApp < handle
 
         function exportCurves(app, filename)
             app.requireCurrentResult();
+            app.pausePlayback();
             r = app.Result;
             curves = table(r.time_s(:), r.surface_relative_db(:), r.bottom_relative_db(:), ...
                 r.total_relative_db(:), 'VariableNames', {'time_s','surface_relative_db', ...
@@ -310,6 +346,7 @@ classdef MonoReverbMapApp < handle
 
         function exportFigure(app, filename)
             app.requireCurrentResult();
+            app.pausePlayback();
             fig = figure('Visible','off','Color',app.Theme.bg, 'Position',[100 100 1100 850]);
             closeExport = onCleanup(@() delete(fig));
             tiles = tiledlayout(fig, 3, 1, 'TileSpacing','compact','Padding','compact');
@@ -325,6 +362,85 @@ classdef MonoReverbMapApp < handle
     end
 
     methods (Access = private)
+        function togglePlayback(app)
+            if ~isempty(app.PlayTimer)
+                app.pausePlayback();
+            elseif ~isempty(app.PlayRange) && app.WindowIndices(1)<app.PlayRange(2)
+                app.startClock();
+            else
+                app.play(app.WindowFields(1).Value,app.WindowFields(2).Value);
+            end
+        end
+
+        function changeFrameRate(app)
+            if ~isempty(app.PlayTimer)
+                app.releaseTimer();
+                app.startClock();
+            end
+        end
+
+        function startClock(app)
+            % 绘制较慢时丢弃积压的定时事件，每次回调只前进一帧。
+            period=1/app.FrameRate.Value;
+            app.PlayTimer=timer('Name','MonoReverbMapPlayback','ExecutionMode','fixedRate', ...
+                'BusyMode','drop','Period',period,'StartDelay',period, ...
+                'TimerFcn',@(source,~) app.nextFrame(source));
+            try
+                start(app.PlayTimer);
+            catch err
+                app.resetPlayback();
+                rethrow(err);
+            end
+            app.PlayButton.Text='暂停';
+            app.setStatus('正在逐帧播放混响地图');
+        end
+
+        function nextFrame(app,source)
+            if isempty(app.PlayTimer) || ~isequal(source,app.PlayTimer), return; end
+            try
+                app.showFrame(app.WindowIndices(1)+1);
+                if app.WindowIndices(1)>=app.PlayRange(2)
+                    app.releaseTimer();
+                    app.PlayButton.Text='重播选段';
+                    app.setStatus('播放完成，已停在最后一帧');
+                end
+            catch err
+                app.resetPlayback();
+                app.setStatus(['播放已停止 · ' err.message]);
+            end
+        end
+
+        function showFrame(app,k)
+            mono_reverb_map_plot('frame',app.MapAxes,app.CurveAxes,app.Result,k,app.Layer);
+            app.WindowIndices=[k k];
+            if ~isempty(app.Readout)
+                app.inspect(app.Readout.latitude,app.Readout.longitude);
+            end
+            edges=app.Result.map_time_edges_s;
+            app.FrameLabel.Text=sprintf('%d/%d   %.6g–%.6g s', ...
+                k-app.PlayRange(1)+1,diff(app.PlayRange)+1,edges(k),edges(k+1));
+            app.StopButton.Enable='on';
+            drawnow nocallbacks
+        end
+
+        function releaseTimer(app)
+            clockHandle=app.PlayTimer;
+            app.PlayTimer=[];
+            if ~isempty(clockHandle) && isvalid(clockHandle)
+                stop(clockHandle);
+                delete(clockHandle);
+            end
+        end
+
+        function resetPlayback(app)
+            if ~isempty(app.PlayRange), app.setStatus('已退出播放'); end
+            app.releaseTimer();
+            app.PlayRange=[];
+            app.PlayButton.Text='播放选段';
+            app.StopButton.Enable='off';
+            app.FrameLabel.Text='';
+        end
+
         function build(app)
             screen = get(groot, 'ScreenSize');
             width = max(860, min(1450, screen(3)-70));
@@ -332,6 +448,7 @@ classdef MonoReverbMapApp < handle
             app.Figure = uifigure('Name','海域混响地图', 'Visible','off', ...
                 'Position',[max(1, (screen(3)-width)/2), max(35, (screen(4)-height)/2), width, height]);
             app.Figure.CloseRequestFcn = @(~,~) app.closeApp();
+            app.Figure.DeleteFcn = @(~,~) app.releaseTimer();
             app.Figure.WindowButtonDownFcn = @(~,~) app.pointerDown();
             app.Figure.WindowButtonMotionFcn = @(~,~) app.pointerMove();
             app.Figure.WindowButtonUpFcn = @(~,~) app.guard(@() app.pointerUp());
@@ -488,7 +605,7 @@ classdef MonoReverbMapApp < handle
         end
 
         function buildPlots(app, parent)
-            plots = app.grid(parent, {40,'1.75x',44,36,'1x'}, {'1x'}, 'panel');
+            plots = app.grid(parent, {40,'1.75x',40,36,'1x',36}, {'1x'}, 'panel');
             plots.Padding = [7 5 7 5];
             bar = app.grid(plots, {'1x'}, {100,105,80,80,55,79,79,'1x'}, 'panel2');
             bar.Padding = [5 4 5 4];
@@ -522,11 +639,31 @@ classdef MonoReverbMapApp < handle
             uilabel(window, 'Text','终点 / s');
             endField = uieditfield(window, 'numeric', 'Limits',[0 Inf], 'Enable','off');
             app.WindowFields = [startField endField];
+            startField.Tag='MapStartTime';
+            endField.Tag='MapEndTime';
+            set(app.WindowFields,'ValueChangedFcn',@(~,~) app.resetPlayback());
             app.WindowButton = app.button(window, '应用', @() app.selectWindow(app.WindowFields(1).Value, ...
                 app.WindowFields(2).Value));
             uilabel(window, 'Text','拖选时窗，或单击查看一个时段', 'HorizontalAlignment','right', ...
                 'UserData',struct('ThemeRole','muted'));
             app.CurveAxes = uiaxes(plots, 'FontSize',11, 'Tag','ReverbCurves');
+            controls=app.grid(plots,{'1x'},{82,82,56,92,'1x'},'panel2');
+            controls.Padding=[5 3 5 3];
+            app.PlayButton=app.button(controls,'播放选段',@() app.togglePlayback());
+            app.PlayButton.Tag='MapPlay';
+            app.PlayButton.UserData=struct('ThemeRole','primary');
+            app.PlayButton.Tooltip='逐帧播放起点至终点，播放中点击暂停';
+            app.FullPlayButton=app.button(controls,'全程播放',@() app.play());
+            app.FullPlayButton.Tag='MapPlayAll';
+            app.StopButton=app.button(controls,'停止',@() app.stopPlayback());
+            app.StopButton.Tag='MapStop';
+            app.StopButton.Tooltip='停止并回到本段第一帧';
+            app.FrameRate=uidropdown(controls,'Tag','MapFrameRate', ...
+                'Items',{'1 帧/秒','2 帧/秒','5 帧/秒','10 帧/秒'}, ...
+                'ItemsData',[1 2 5 10],'Value',5,'Tooltip','每帧对应一个已计算的地图时段', ...
+                'ValueChangedFcn',@(~,~) app.guard(@() app.changeFrameRate()));
+            app.FrameLabel=uilabel(controls,'Text','','Tag','MapFrameLabel', ...
+                'HorizontalAlignment','right','UserData',struct('ThemeRole','accent2'));
         end
 
         function syncInputs(app)
@@ -631,6 +768,7 @@ classdef MonoReverbMapApp < handle
         end
 
         function settingsChanged(app)
+            app.resetPlayback();
             % 只判断会影响传播和功率计算的输入。
             app.Environment = [];
             app.Readout = [];
@@ -649,7 +787,7 @@ classdef MonoReverbMapApp < handle
             app.redrawMap(keepView);
             mono_reverb_map_plot('curves', app.CurveAxes, app.Result, app.WindowIndices, [], app.Theme);
             disableDefaultInteractivity(app.CurveAxes);
-            if ~isempty(app.WindowIndices)
+            if ~isempty(app.WindowIndices) && isempty(app.PlayRange)
                 edges = app.Result.map_time_edges_s;
                 app.WindowFields(1).Value = edges(app.WindowIndices(1));
                 app.WindowFields(2).Value = edges(app.WindowIndices(2)+1);
@@ -766,6 +904,7 @@ classdef MonoReverbMapApp < handle
             end
             [inside, point] = app.pointInAxes(app.CurveAxes);
             if inside && ~isempty(app.Result)
+                app.pausePlayback();
                 app.Drag = struct('tool','time','point',point,'pixel',app.Figure.CurrentPoint);
             end
         end
@@ -866,6 +1005,7 @@ classdef MonoReverbMapApp < handle
 
         function keyPress(app, event)
             if strcmp(event.Key, 'escape') && ~app.Busy
+                app.pausePlayback();
                 app.Drag = [];
                 app.clearDragGraphic();
                 mono_reverb_map_plot('refresh',app.MapAxes);
@@ -946,6 +1086,9 @@ classdef MonoReverbMapApp < handle
             set([app.SaveButton app.CsvButton app.PngButton], 'Enable',toggle(ready));
             set(app.WindowFields, 'Enable',toggle(result));
             app.WindowButton.Enable = toggle(result);
+            set([app.PlayButton app.FullPlayButton],'Enable',toggle(ready));
+            app.FrameRate.Enable=toggle(ready);
+            app.StopButton.Enable=toggle(ready && ~isempty(app.PlayRange));
         end
 
         function enableInputs(app, on)
@@ -965,12 +1108,14 @@ classdef MonoReverbMapApp < handle
         end
 
         function openDialog(app)
+            app.pausePlayback();
             [file, folder] = mapFileDialog('uigetfile','*.mat','打开混响结果');
             if ischar(file), app.openResult(fullfile(folder,file)); end
         end
 
         function exportDialog(app, kind)
             app.requireCurrentResult();
+            app.pausePlayback();
             app.setStatus(['请选择 ' kind ' 保存位置']);
             drawnow nocallbacks;
             [file, folder] = mapFileDialog('uiputfile',['*.' lower(kind)], ['导出 ' kind], ['reverberation.' lower(kind)]);
@@ -1134,6 +1279,19 @@ classdef MonoReverbMapApp < handle
                 'ReverberationSurfaceMuDb','ReverberationBottomMuDb','ReverberationBottomRoughness'};
         end
     end
+end
+
+function indices=windowIndices(edges,startTime,endTime)
+    % 播放与静态时窗使用相同的左右边界规则，末帧可以短于标称步长。
+    validateattributes([startTime endTime],{'numeric'},{'real','finite','numel',2});
+    times=sort(max(edges(1),min(edges(end),[startTime endTime])));
+    tol=32*eps(max(1,edges(end)));
+    first=find(edges(1:end-1)<=times(1)+tol,1,'last');
+    last=first;
+    if times(2)-times(1)>tol
+        last=max(first,find(edges(1:end-1)<times(2)-tol,1,'last'));
+    end
+    indices=[first last];
 end
 
 function varargout = mapFileDialog(name,varargin)
