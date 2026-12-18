@@ -166,6 +166,7 @@ function result = fun_computation_RL_Main(cfg, output_dir, progress_callback, po
     local_opt.ReverberationRangeStepKm=cfg.range_step_km;
     local_opt.ReverberationMapAverage=map_average;
     for k=1:nb
+        if ~isempty(poll_callback), poll_callback(''); end
         profile=profiles{k};
         validateattributes(profile,{'numeric'},{'real','finite','2d','ncols',2});
         assert(size(profile,1)>=2 && profile(1,1)>=0 && all(diff(profile(:,1))>0) ...

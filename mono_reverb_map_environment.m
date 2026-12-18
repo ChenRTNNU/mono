@@ -2,6 +2,8 @@ function varargout = mono_reverb_map_environment(action, varargin)
 %MONO_REVERB_MAP_ENVIRONMENT 读取离线地图、预览环境和准备逐方位混响输入。
 %   S = mono_reverb_map_environment('defaults', mode) 初始化 GEBCO 或平底场景。
 %   [BATHY, DEPTH] = mono_reverb_map_environment('map', S) 读取显示区和声源水深。
+%   BATHY = mono_reverb_map_environment('view_map', S, VIEWPORT) 按当前视野读取地形。
+%   BOUNDS = mono_reverb_map_environment('radius_bounds', LON, LAT, RADIUS_KM) 计算球面外包框。
 %   DEPTH = mono_reverb_map_environment('depth', S) 单独查询声源水深。
 %   ENV = mono_reverb_map_environment('preview', S) 查询声源处的水深、声速和底质。
 %   [CFG, ENV] = mono_reverb_map_environment('prepare', S, ENV) 提取整圆计算剖面。
@@ -24,6 +26,10 @@ function varargout = mono_reverb_map_environment(action, varargin)
             bathy.mode = settings.mode;
             varargout{1} = bathy;
             if nargout > 1, varargout{2} = source_depth(settings); end
+        case 'view_map'
+            varargout{1} = view_map(varargin{:});
+        case 'radius_bounds'
+            varargout{1} = radius_bounds(varargin{:});
         case 'depth'
             varargout{1} = source_depth(varargin{1});
         case 'preview'
@@ -45,10 +51,10 @@ function settings = defaults(mode)
     core = core_defaults();
     lon = 112;
     lat = 15;
-    settings = struct('mode',mode,'bounds_deg',[lon-0.28 lon+0.28 lat-0.25 lat+0.25], ...
+    settings = struct('mode',mode,'bounds_deg',[105 122 4 23], ...
         'longitude',lon,'latitude',lat,'maximum_range_km',20,'range_step_km',0.10, ...
         'bearing_count',24,'bearing_workers',1,'parallel_budget_mib',512, ...
-        'duration_s',32,'tx_depth_m',100,'rx_depth_m',15, ...
+        'duration_s',32,'tx_depth_m',100,'rx_depth_m',15,'source_level_db',200, ...
         'display_window_s',0.5,'woa_period',0,'ssp_file','','bottom_override',[], ...
         'flat_depth_m',1500,'flat_speed_mps',1500,'options',core.options, ...
         'database_root',root,'gebco_file',fullfile(root,'GEBCO','GEBCO_2022.nc'), ...
@@ -202,7 +208,8 @@ function bottom = read_sediment(file, lon, lat)
     error('mono:NoSediment','位置 (%.5f, %.5f) 未命中底质多边形，请输入自备底质参数。',lon,lat);
 end
 
-function [cfg,env] = prepare(settings,env)
+function [cfg,env] = prepare(settings,env,poll)
+    if nargin < 3, poll = []; end
     positive = {'real','finite','scalar','positive'};
     validateattributes(settings.maximum_range_km,{'numeric'},positive,mfilename,'最大散射距离');
     validateattributes(settings.range_step_km,{'numeric'},positive,mfilename,'径向步长');
@@ -280,33 +287,42 @@ function [cfg,env] = prepare(settings,env)
         env.radial_extent_km = repmat(radius,size(cfg.azimuth_deg));
         env.radial_status = repmat({'water'},size(cfg.azimuth_deg));
     else
-        [cfg.terrain_km_m,env.radial_extent_km,env.radial_status] = geographic_terrain(settings,cfg.azimuth_deg,radius);
+        [cfg.terrain_km_m,env.radial_extent_km,env.radial_status] = geographic_terrain(settings,cfg.azimuth_deg,radius,poll);
     end
     env.radial_extent_reference = 'last_known_wet_sample_before_core_clipping';
     if strcmp(settings.mode,'flat'), env.radial_extent_reference = 'provided_flat_profile_extent'; end
 end
 
-function [terrain,extent,status] = geographic_terrain(settings,bearings,radius)
+function [terrain,extent,status] = geographic_terrain(settings,bearings,radius,poll)
+    if nargin < 4, poll = []; end
     lon0 = settings.longitude;
     lat0 = settings.latitude;
     % 球面圆的外包矩形独立于地图选框，经度在声源附近展开。
     arc = rad2deg(radius/6371.0088);
     latitude_bounds = [max(-90,lat0-arc) min(90,lat0+arc)];
-    if max(abs(latitude_bounds)) == 90
+    if abs(lat0)+arc >= 89.999 || arc >= 90 || sind(arc) >= cosd(lat0)
         half_lon = 180;
     else
-        half_lon = asind(sind(arc)/cosd(lat0));
+        half_lon = asind(min(1,sind(arc)/cosd(lat0)));
     end
-    bathy = read_gebco(settings.gebco_file,[lon0-half_lon lon0+half_lon latitude_bounds],[Inf Inf]);
+    max_nodes = [Inf Inf];
+    if latitude_bounds(1) > 70 || latitude_bounds(2) < -70
+        min_abs_lat = min(abs(latitude_bounds));
+        max_nodes(1) = max(720, ceil(2*half_lon*cosd(min_abs_lat)*480));
+    end
+    bathy = read_gebco(settings.gebco_file,[lon0-half_lon lon0+half_lon latitude_bounds],max_nodes);
     % 地形采样独立于环带积分。在粗环带内仍可截断第一处陆地。
     km_per_degree = pi*6371.0088/180;
-    grid_step = km_per_degree * min(median(diff(bathy.lat)),median(diff(bathy.lon))*cosd(lat0));
+    lat_step_km = km_per_degree * median(diff(bathy.lat));
+    lon_step_km = km_per_degree * median(diff(bathy.lon)) * cosd(lat0);
+    grid_step = max(0.5*lat_step_km, min(lat_step_km, lon_step_km));
     n = max(1,ceil(radius/min(settings.range_step_km,grid_step/2)));
     range_km = linspace(0,radius,n+1).';
     terrain = cell(size(bearings));
     extent = zeros(size(bearings));
     status = repmat({'water'},size(bearings));
     for k = 1:numel(bearings)
+        if ~isempty(poll), poll(''); end
         % 球面正算直接采用正北 0°、顺时针角度。
         % Include every crossed grid line before looking for land. Within a
         % bilinear cell a curved track can enter land and return to water.
@@ -326,6 +342,112 @@ function [terrain,extent,status] = geographic_terrain(settings,bearings,radius)
         last_sample = min(stop,numel(depth));
         terrain{k} = [rr(1:last_sample) depth(1:last_sample)];
     end
+end
+
+function bathy = view_map(settings, viewport)
+    if nargin < 2 || isempty(viewport)
+        viewport = settings.bounds_deg;
+    end
+    validateattributes(viewport,{'numeric'},{'real','finite','vector','numel',4},mfilename,'视野经纬度边界');
+    viewport = double(viewport(:).');
+    if viewport(1)==viewport(2) || viewport(3)>=viewport(4)
+        error('mono:MapBounds','经度边界须不同，且北界须高于南界。');
+    end
+    if all(abs(viewport(1:2))<=180) && all(abs(viewport(3:4))<=90)
+        bounds = unwrap_bounds(viewport);
+    elseif viewport(2) < viewport(1)
+        lat = [max(-90, min(90, viewport(3))), max(-90, min(90, viewport(4)))];
+        if lat(1) >= lat(2)
+            bathy = [];
+            return
+        end
+        bounds = unwrap_bounds([wrap_longitude(viewport(1)), wrap_longitude(viewport(2)), lat]);
+    else
+        lon = viewport(1:2);
+        if diff(lon) > 360
+            mid = mean(lon);
+            lon = [mid-180, mid+180];
+        end
+        lat = [max(-90, viewport(3)), min(90, viewport(4))];
+        if lat(1) >= lat(2)
+            bathy = [];
+            return
+        end
+        bounds = [lon lat];
+    end
+    if strcmp(settings.mode,'flat')
+        bathy = struct('lon',bounds(1:2).','lat',bounds(3:4).', ...
+            'depth',flat_depth(settings)*ones(2));
+        bathy.bounds_deg = bounds;
+        bathy.mode = settings.mode;
+        return
+    end
+    if ~isfield(settings,'gebco_file') || ~(ischar(settings.gebco_file) || isstring(settings.gebco_file)) || ...
+            strlength(string(settings.gebco_file))==0 || ~isfile(settings.gebco_file)
+        bathy = [];
+        return
+    end
+    try
+        bathy = read_gebco(settings.gebco_file,bounds,[1400 900]);
+    catch err
+        if strcmp(err.identifier,'mono:GebcoCoverage')
+            bathy = [];
+            return
+        end
+        rethrow(err);
+    end
+    bathy.bounds_deg = bounds;
+    bathy.mode = settings.mode;
+end
+
+function bounds = radius_bounds(lon, lat, radius_km)
+    if nargin < 3 || isempty(radius_km), radius_km = 50; end
+    validateattributes(lon,{'numeric'},{'real','finite','scalar'},mfilename,'声源经度');
+    validateattributes(lat,{'numeric'},{'real','finite','scalar','>=',-90,'<=',90},mfilename,'声源纬度');
+    validateattributes(radius_km,{'numeric'},{'real','finite','scalar','positive'},mfilename,'半径');
+    lon = wrap_longitude(double(lon));
+    lat = double(lat);
+    radius_km = double(radius_km);
+    R = 6371.0088;
+    arc = rad2deg(radius_km / R);
+    lat_cap = 89.999;
+    south = max(-lat_cap, lat - arc);
+    north = min(lat_cap, lat + arc);
+    if south >= north
+        mid = max(-lat_cap + 1e-4, min(lat_cap - 1e-4, lat));
+        half_lat = min([max(arc, 1e-4), lat_cap - mid, mid + lat_cap]);
+        south = mid - half_lat;
+        north = mid + half_lat;
+    end
+    if abs(lat) + arc >= 90 || arc >= 90 || sind(arc) >= cosd(lat)
+        half_lon = 180;
+    else
+        half_lon = asind(sind(arc) / cosd(lat));
+    end
+    if half_lon >= 180 - 1e-6
+        west = -180;
+        east = 180;
+    else
+        west = wrap_longitude(lon - half_lon);
+        east = wrap_longitude(lon + half_lon);
+        if east == -180 && west > -180
+            east = 180;
+        end
+        if west == east
+            step = max(half_lon, 1e-4);
+            west = wrap_longitude(lon - step);
+            east = wrap_longitude(lon + step);
+            if east == -180 && west > -180
+                east = 180;
+            end
+        end
+    end
+    bounds = [west east south north];
+end
+
+function lon = wrap_longitude(lon)
+    outside = lon < -180 | lon > 180;
+    lon(outside) = mod(lon(outside) + 180, 360) - 180;
 end
 
 function bounds = unwrap_bounds(bounds)

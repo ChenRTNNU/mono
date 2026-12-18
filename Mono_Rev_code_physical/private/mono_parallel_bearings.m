@@ -20,6 +20,7 @@ function [radials,converged,gate_err,time_err,info]=mono_parallel_bearings(jobs,
         if limit>1
             if ~isempty(poll), poll('正在准备本地 MATLAB 进程池'); end
             [pool,info.reason]=local_pool(limit);
+            if ~isempty(poll), poll(''); end
         end
         if ~isempty(pool)
             info.workers=min(limit,pool.NumWorkers);
@@ -29,6 +30,7 @@ function [radials,converged,gate_err,time_err,info]=mono_parallel_bearings(jobs,
     if info.workers==1
         if ~isempty(poll), poll('本次使用串行计算'); end
         for k=1:n
+            if ~isempty(poll), poll(''); end
             if ~isempty(jobs{k})
                 args=jobs{k};
                 args{7}.ReverberationBatchLimitMiB=info.batch_limit_mib;
@@ -57,7 +59,7 @@ function [radials,converged,gate_err,time_err,info]=mono_parallel_bearings(jobs,
             args{7}.ReverberationBatchLimitMiB=info.batch_limit_mib;
             task=parfeval(pool,@mono_solve_bearing,4,args);
             guards{end+1}=onCleanup(@()stop_pending(task)); %#ok<AGROW>
-            pending(end+1)=task;
+            pending(end+1)=task; %#ok<AGROW>
             order(end+1)=k; %#ok<AGROW>
             next=next+1;
         end
@@ -67,9 +69,9 @@ function [radials,converged,gate_err,time_err,info]=mono_parallel_bearings(jobs,
             continue
         end
         k=order(slot);
-        guards(slot)=[];
+        guards(slot)=[]; %#ok<AGROW>
         pending(slot)=[];
-        order(slot)=[];
+        order(slot)=[]; %#ok<AGROW>
         radials{k}=radial;
         converged(k)=accepted;
         gate_err(k)=g;
@@ -82,9 +84,20 @@ function [radials,converged,gate_err,time_err,info]=mono_parallel_bearings(jobs,
 end
 
 function stop_pending(task)
-    if strcmp(task.State,'finished'), return; end
-    cancel(task);
-    wait(task);
+    if isempty(task) || ~isvalid(task), return; end
+    try
+        if strcmp(task.State,'finished'), return; end
+    catch
+        return
+    end
+    try
+        cancel(task);
+    catch
+    end
+    try
+        wait(task,'finished',5);
+    catch
+    end
 end
 
 function [pool,reason]=local_pool(limit)
